@@ -34,16 +34,16 @@
   | Rule   | Description                                   | Status | Notes                                        |
   |:-------|:----------------------------------------------|:------:|:---------------------------------------------|
   | **CFG (Configuration)** |                              |        |                                              |
-  | CFG000 | Project uses expected process                 | 🟡     | Hub uses Agile, expected Contoso Scrum       |
-  | CFG100 | Project has expected services enabled         | 🟢     | Boards                                       |
-  | CFG110 | Project does not have unexpected services enabled | 🟡 | Unexpected: Repos, Pipelines                 |
-  | CFG160 | Iterations have dates                         | 🟢     | Every sprint has dates (12 checked)          |
-  | CFG190 | Iterations follow the same cadence            | 🟢     | All sprints run Wednesday to Tuesday         |
+  | CFG000 | Project should use the expected process       | 🟡     | Hub uses Agile, expected Contoso Scrum       |
+  | CFG100 | Project should have the expected services enabled | 🟢     | Boards                                       |
+  | CFG110 | Project should not have unexpected services enabled | 🟡 | Unexpected: Repos, Pipelines                 |
+  | CFG160 | Iterations should have dates                  | 🟢     | Every sprint has dates (12 checked)          |
+  | CFG190 | Iterations should follow the same cadence     | 🟢     | All sprints run Wednesday to Tuesday         |
   | **WRK (Work Items)** |                                 |        |                                              |
-  | WRK110 | Closed Epics have no open children            | 🟡     | 3 open Features sit under closed Epics       |
-  | WRK200 | Features have parent Epic                     | 🟡     | 40 open Features lack a parent Epic          |
-  | WRK800 | Items are not closed in batches               | 🟢     | No batch closing in the last 90 days         |
-  | WRK900 | No stale open items                           | 🟡     | 12 open items untouched for over 90 days     |
+  | WRK110 | Closed Epics should have no open children     | 🟡     | 3 open Features sit under closed Epics       |
+  | WRK200 | Features should have a parent Epic            | 🟡     | 40 open Features lack a parent Epic          |
+  | WRK800 | Items should not be closed in batches         | 🟢     | No batch closing in the last 90 days         |
+  | WRK900 | Open items should not go stale                | 🟡     | 12 open items untouched for over 90 days     |
   ```
 
   Two optional companions, both off unless the rules file switches them on: `ado-cop.log`
@@ -244,9 +244,12 @@
 
   `rules.json` is a flat object with three kinds of key:
 
-  - **Rules.** A key shaped `XXX###_RuleName` whose value is `true` runs the function
-    `Rule_XXX###_RuleName` in the script; `false` skips it. A key with no matching function
-    is reported as an error rather than ignored, so a typo shows up in the report.
+  - **Rules.** A key shaped `XXX###_RuleName` whose value is `true` runs the rule with code
+    `XXX###` (the function `Rule_XXX###_...` in the script); `false` skips it. The rule is
+    found by its code alone, so a rules file written before a rule was reworded (such as
+    `WRK160_EpicsHaveADescription`, now `WRK160_EpicsShouldHaveADescription`) still runs it,
+    and the report shows the current title. A code with no matching function is reported as
+    an error rather than ignored, so a typo shows up in the report.
   - **`Test_Rule`.** Set it to one rule name to run only that rule, whatever the flags say.
     Handy while writing a rule. Leave it empty otherwise.
   - **Settings.** Anything else. Rules read them with `Get-Setting 'Name' default` or
@@ -387,7 +390,9 @@
   1. Pick a number in the right family (`rules.md` shows the bands in use). Write
      `function Rule_XXX###_Name { param($Project) ... }`. The function gets the project
      object from the projects API; `$Project.name` and `$Project.id` are what you usually
-     need. The title in the report comes from the function name, so name it as a sentence.
+     need. Name it as a "should" sentence (`Rule_WRK160_EpicsShouldHaveADescription`), and add
+     the title to `$script:RuleTitleText` in the script, which the report uses; it must match
+     the Rule column of `rules.md`.
   2. Read what you need through `Invoke-AdoGet` or `Get-AnalyticsWorkItems`, and nothing
      else. Most rules fit one of the helpers: `Test-ParentRule` for "every X has a parent
      of type Y", `Add-CountResult` for "here is a list of offenders", and

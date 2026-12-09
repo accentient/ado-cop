@@ -395,14 +395,17 @@ function Get-SettingList([string]$Name, [string[]]$Default = @()) {
 }
 
 function Get-RuleCode([string]$FunctionName) {
-  # Rule_WRK200_FeaturesHaveParentEpic -> WRK200
+  # Rule_WRK200_FeaturesShouldHaveAParentEpic -> WRK200
   return ($FunctionName -replace '^Rule_([A-Z]{3}\d{3})_.*$', '$1')
 }
 
 function Get-RuleTitle([string]$RuleName) {
-  # WRK200_FeaturesHaveParentEpic -> "WRK200: Features have parent epic"
+  # WRK200_FeaturesShouldHaveAParentEpic -> "WRK200: Features should have a parent Epic". The
+  # wording comes from $script:RuleTitleText by code, so a rules file that still uses an older
+  # key name gets the current title; a code missing from the table falls back to the name.
   $trimmed = $RuleName -replace '^Rule_', ''
   $code, $namePart = $trimmed -split '_', 2
+  if ($script:RuleTitleText -and $script:RuleTitleText.Contains($code)) { return "${code}: $($script:RuleTitleText[$code])" }
   if (-not $namePart) { return $trimmed }
   $words = [regex]::Replace($namePart, '(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', ' ')
   $sentence = $words.ToLower()
@@ -414,6 +417,200 @@ function Get-RuleTitle([string]$RuleName) {
     -replace '\bpi\b', 'PI' -replace '\bsafe\b', 'SAFe' -replace '\bwip\b', 'WIP' -replace '\bn\b', 'N' `
     -replace '\bto do\b', 'To Do' -replace '\bpre assigned\b', 'pre-assigned'
   return "${code}: $sentence"
+}
+
+# Report titles by rule code, the Rule column of rules.md: keep the two in step. A rule
+# that is not listed takes its title from its function name.
+$script:RuleTitleText = [ordered]@{
+  'CFG000' = 'Project should use the expected process'
+  'CFG002' = 'Hub project should use the expected process'
+  'CFG004' = 'Spoke projects should use the expected process'
+  'CFG026' = 'Paid access levels should be in use'
+  'CFG027' = 'Basic + Test Plans access should be limited to the listed authors'
+  'CFG029' = 'Test accounts should hold no paid access'
+  'CFG060' = 'Installed extensions should match the agreed list'
+  'CFG100' = 'Project should have the expected services enabled'
+  'CFG110' = 'Project should not have unexpected services enabled'
+  'CFG120' = 'Hub project should have the expected services enabled'
+  'CFG122' = 'Hub project should not have unexpected services enabled'
+  'CFG130' = 'Spoke projects should have the expected services enabled'
+  'CFG132' = 'Spoke projects should not have unexpected services enabled'
+  'CFG140' = 'Areas should be defined'
+  'CFG150' = 'Iterations should be defined'
+  'CFG155' = 'Iterations should follow SAFe PI naming'
+  'CFG157' = 'Sprint names should follow the agreed pattern'
+  'CFG160' = 'Iterations should have dates'
+  'CFG180' = 'Iteration lengths should be consistent'
+  'CFG190' = 'Iterations should follow the same cadence'
+  'CFG225' = 'Work item types should have the agreed states'
+  'CFG226' = 'No items should sit in a hidden state'
+  'CFG230' = 'Retired work item types should have no open items'
+  'CFG232' = 'Disabled work item types should hold no items'
+  'CFG247' = 'Picklist fields should not allow custom values'
+  'CFG248' = 'Retired fields should be read-only'
+  'CFG305' = 'Expected teams should be present'
+  'CFG307' = 'No unexpected teams should be present'
+  'CFG315' = 'Teams should not be oversized'
+  'CFG335' = 'Every area should be covered by a team'
+  'CFG386' = 'Dashboard widgets should use shared queries'
+  'WRK100' = 'Epics should not have a parent'
+  'WRK110' = 'Closed Epics should have no open children'
+  'WRK120' = 'Epics with all children Closed should be Closed'
+  'WRK130' = 'Epics with an active child should be active'
+  'WRK135' = 'Epics with a finished child should be started'
+  'WRK140' = 'Epics should live in the root area'
+  'WRK150' = 'Active Epics should have at least one child Feature'
+  'WRK160' = 'Epics should have a description'
+  'WRK165' = 'Epics should have acceptance criteria'
+  'WRK167' = 'Epics should have at least N acceptance criteria'
+  'WRK168' = 'Refined Epics should have a value clause'
+  'WRK170' = 'Epics from a past fiscal year should not be open'
+  'WRK180' = 'Epics should have no Effort'
+  'WRK185' = 'Epics should have no Business Value'
+  'WRK190' = 'Epics should be assigned to the Product Owner'
+  'WRK200' = 'Features should have a parent Epic'
+  'WRK210' = 'Closed Features should have no open children'
+  'WRK220' = 'Features with all children Closed should be Closed'
+  'WRK230' = 'Features with an active child should be active'
+  'WRK235' = 'Features with a finished child should be started'
+  'WRK240' = 'Features should have children once started'
+  'WRK250' = 'Features that span team areas should sit in the root area'
+  'WRK260' = 'Intake items should get a Disposition'
+  'WRK268' = 'Refined Features should have a value clause'
+  'WRK270' = 'Features should have a description'
+  'WRK280' = 'Features should have no Effort'
+  'WRK285' = 'Features should have no Business Value'
+  'WRK290' = 'Features should be assigned to the Product Owner'
+  'WRK296' = 'Every team area should have a holding Feature'
+  'WRK297' = 'Holding Features should stay small'
+  'WRK300' = 'Stories should have a parent Feature'
+  'WRK305' = 'Stories should not be direct children of an Epic'
+  'WRK310' = 'Closed Stories should have no open children'
+  'WRK320' = 'Stories with all children Closed should be Closed'
+  'WRK330' = 'Stories with an active child should be active'
+  'WRK335' = 'Stories with a finished child should be started'
+  'WRK340' = 'Refined Stories should have a value clause'
+  'WRK345' = 'Open Stories should be filled in promptly'
+  'WRK347' = 'Acceptance criteria should not be buried in the Description'
+  'WRK350' = 'Stories in a future sprint should be Ready'
+  'WRK352' = 'Ready Stories should meet the Definition of Ready'
+  'WRK353' = 'The top of each backlog should be Ready'
+  'WRK355' = 'Ready Stories should have an estimate'
+  'WRK356' = 'Ready Stories should have at least one Task'
+  'WRK357' = 'Ready Stories should be broken into estimated Tasks'
+  'WRK360' = 'Sprint Stories should have a description and acceptance criteria'
+  'WRK365' = 'Sprint Stories should have child Tasks'
+  'WRK370' = 'Sprint Stories should not be oversized'
+  'WRK372' = 'Stories at the top of the scale should be listed for challenge'
+  'WRK375' = 'Stories should not be umbrellas'
+  'WRK377' = 'Size should not be derived from Task hours'
+  'WRK380' = 'Acceptance criteria should not be widened after work starts'
+  'WRK385' = 'Stories needing business testing should record the commitment before Ready'
+  'WRK390' = 'Stories should have no Business Value'
+  'WRK395' = 'Stories should be assigned to the Product Owner'
+  'WRK400' = 'Bugs should have a parent'
+  'WRK410' = 'Bugs should carry the Escaped flag'
+  'WRK420' = 'No Bugs should be created after the type is retired'
+  'WRK500' = 'Tasks should have a parent Story or Bug'
+  'WRK510' = 'Tasks should share the area path of their parent'
+  'WRK520' = 'Tasks should not be created ahead of the sprint'
+  'WRK525' = 'Tasks should be created in refinement, not at Sprint Planning'
+  'WRK530' = 'Sprint Tasks should have Remaining Work'
+  'WRK535' = 'Done Tasks should carry no Remaining Work'
+  'WRK540' = 'To Do Tasks should not be pre-assigned'
+  'WRK545' = 'Remaining Work should move on in-progress Tasks'
+  'WRK550' = 'Tasks should not stay In Progress for more than a day'
+  'WRK555' = 'People should move their own Tasks'
+  'WRK560' = 'Tasks should be sized at a day or less'
+  'WRK565' = 'No one should have more than N Tasks in progress'
+  'WRK600' = 'Sprint Stories should have a linked Test Case'
+  'WRK605' = 'Sprint Stories should have a test per acceptance criterion'
+  'WRK610' = 'Closed Stories should have test cases with a passing outcome'
+  'WRK615' = 'Passed results should come from running the steps'
+  'WRK620' = 'Test Cases on active Stories should have steps'
+  'WRK630' = 'Test Cases should be authored by the agreed accounts'
+  'WRK640' = 'Test Cases should be linked to a Story or Bug'
+  'WRK645' = 'Test artifacts should have no parent or child'
+  'WRK650' = 'Test points should be assigned to a named tester'
+  'WRK655' = 'Each tester suite should have one tester'
+  'WRK660' = 'Assigned tests should be run promptly'
+  'WRK670' = 'Failed test results should have a linked work item'
+  'WRK672' = 'Failed results should carry a comment or attachment'
+  'WRK680' = 'Test plans and suites should follow the naming pattern'
+  'WRK700' = 'Parent-child links should not join items of the same type'
+  'WRK705' = 'Parent-child links should follow the backlog hierarchy'
+  'WRK707' = 'Parent and child should be in the same project'
+  'WRK710' = 'No item should have more than one parent'
+  'WRK712' = 'Items marked as a duplicate should be closed'
+  'WRK713' = 'Successors should not be scheduled before their predecessors'
+  'WRK715' = 'Removed parents should have no open children'
+  'WRK720' = 'Epics and Features should not be in a sprint'
+  'WRK725' = 'Children should be scheduled within their parent''s PI'
+  'WRK730' = 'Open items should not be in a past iteration'
+  'WRK740' = 'Stories, Bugs and Tasks should not be in the root area'
+  'WRK745' = 'Stories should sit in a leaf area'
+  'WRK747' = 'Open items should not be in an archive area'
+  'WRK750' = 'Areas without a team should hold no work items'
+  'WRK760' = 'Backlog levels enabled should match the area hierarchy'
+  'WRK770' = 'Items should have both an area and an iteration'
+  'WRK775' = 'Started and finished Stories and Bugs should have an iteration'
+  'WRK780' = 'Parents with every child Removed should not be left open'
+  'WRK785' = 'Items should not be planned too far ahead'
+  'WRK787' = 'Items should join a sprint only at Sprint Planning'
+  'WRK790' = 'Active items should rank above New items'
+  'WRK795' = 'Backlog order should follow the sprint'
+  'WRK796' = 'Backlog order should be changed only by the Product Owners'
+  'WRK797' = 'Story order should follow Feature order'
+  'WRK798' = 'Predecessors should rank above their successors'
+  'WRK800' = 'Items should not be closed in batches'
+  'WRK810' = 'Active items should have an owner'
+  'WRK811' = 'Assigned To should be a person, not a group'
+  'WRK812' = 'Assigned To should be a current member of the organization'
+  'WRK813' = 'Identity fields should name current members'
+  'WRK815' = 'Epics and Features should have an owner'
+  'WRK817' = 'Epics and Features should be created by Product Owner accounts'
+  'WRK820' = 'Items should not be parked in Resolved'
+  'WRK830' = 'Items should not be reopened'
+  'WRK840' = 'Items should not be closed straight from New'
+  'WRK850' = 'Sprint items should have an estimate'
+  'WRK855' = 'Closed sprint Stories should keep their estimate'
+  'WRK857' = 'Estimates should not change after the sprint starts'
+  'WRK860' = 'Estimates should be on the agreed scale'
+  'WRK870' = 'Epics and Features should have Business Value'
+  'WRK880' = 'Type of Work should be set'
+  'WRK882' = 'Required fields should be set by state'
+  'WRK885' = 'Picklist fields should hold only the agreed values'
+  'WRK887' = 'Retired fields should be empty on new items'
+  'WRK888' = 'Unused fields should stay at their defaults'
+  'WRK889' = 'Retired fields should not be changed after the cutover'
+  'WRK890' = 'Tags in use should be on the approved list'
+  'WRK892' = 'New items should carry no tags'
+  'WRK893' = 'Tags should stay few and distinct'
+  'WRK895' = 'Work should be discussed on the item'
+  'WRK900' = 'Open items should not go stale'
+  'WRK902' = 'The board should be kept current during the sprint'
+  'WRK905' = 'Closed items older than N days should be Removed'
+  'WRK910' = 'New items should not go unrefined for longer than a PI'
+  'WRK915' = 'Team backlogs should not hold too many open items'
+  'WRK917' = 'Open items should not be older than N days'
+  'WRK920' = 'Titles should not be duplicated'
+  'WRK922' = 'Titles should not name a sprint'
+  'WRK923' = 'Titles should not carry dates or deadlines'
+  'WRK925' = 'Open items should not be past their Target Date'
+  'WRK930' = 'Unplanned work per sprint should stay within the limit'
+  'WRK935' = 'Sprints should not be overloaded'
+  'WRK940' = 'Nothing should be removed from a sprint after it starts'
+  'WRK945' = 'Items should not be carried over between sprints'
+  'WRK947' = 'Stories should not be split at sprint end'
+  'WRK948' = 'Split Stories should link to the original'
+  'WRK949' = 'Stories should not be serial phases'
+  'WRK950' = 'Every sprint should have a Sprint Goal'
+  'WRK960' = 'Capacity should be entered for the current and next sprint'
+  'WRK970' = 'Board columns should stay within their WIP limits'
+  'WRK980' = 'Cycle Time should stay within the sprint length'
+  'WRK985' = 'Items should not age in one board column'
+  'WRK990' = 'Impediments should not sit open'
+  'WRK992' = 'Impediments should link to what they block'
 }
 
 function Add-Result {
@@ -453,13 +650,16 @@ function Add-Result {
 }
 
 function Invoke-Rule($RuleName, $Project) {
-  $functionName = "Rule_" + $RuleName
-  $code = Get-RuleCode $functionName
+  # The rule is found by its code (WRK160), not its full name, so rules files written before a
+  # rule was renamed (WRK160_EpicsHaveADescription) still run it.
+  $code = Get-RuleCode ("Rule_" + $RuleName)
   $script:RuleTitles[$code] = Get-RuleTitle $RuleName
-  if (-not (Get-Command $functionName -ErrorAction SilentlyContinue)) {
-    Add-Result -Project $Project -Rule $code -Status $script:StatusError -Description "Function $functionName not found in ado-cop.ps1."
+  $command = Get-Command "Rule_${code}_*" -CommandType Function -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $command) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusError -Description "No function Rule_${code}_* in ado-cop.ps1."
     return
   }
+  $functionName = $command.Name
   try {
     & $functionName -Project $Project
   } catch {
@@ -810,7 +1010,7 @@ function Get-NamedProject([string]$Name) {
 }
 
 # ---- Organization: process (CFG000 Standard; CFG002 and CFG004 HubSpoke)
-function Rule_CFG000_ProjectUsesExpectedProcess {
+function Rule_CFG000_ProjectShouldUseTheExpectedProcess {
   # Standard model. The project named in Project (or every inspected project when Project
   # is empty) is on the ExpectedProcess process.
   param($Project)
@@ -871,13 +1071,13 @@ function Test-NamedProjectsProcess {
   Add-Result -Project $Project -Rule $Code -Status $script:StatusWarning -Description "$summary; expected $want." -Note "$summary, expected $want" -Items $items.ToArray()
 }
 
-function Rule_CFG002_HubProjectUsesExpectedProcess {
+function Rule_CFG002_HubProjectShouldUseTheExpectedProcess {
   # HubSpoke model. The HubProject is on the ExpectedHubProcess process.
   param($Project)
   Test-NamedProjectsProcess -Project $Project -Code (Get-RuleCode $MyInvocation.MyCommand.Name) -ProjectSetting 'HubProject' -ProcessSetting 'ExpectedHubProcess' -Label 'hub' -Plural 'hub project'
 }
 
-function Rule_CFG004_SpokeProjectsUseExpectedProcess {
+function Rule_CFG004_SpokeProjectsShouldUseTheExpectedProcess {
   # HubSpoke model. Every project in SpokeProjects is on the ExpectedSpokeProcess process.
   param($Project)
   Test-NamedProjectsProcess -Project $Project -Code (Get-RuleCode $MyInvocation.MyCommand.Name) -ProjectSetting 'SpokeProjects' -ProcessSetting 'ExpectedSpokeProcess' -Label 'spoke' -Plural 'spoke projects'
@@ -964,14 +1164,14 @@ function Test-StandardServicesRule {
   }
 }
 
-function Rule_CFG100_ProjectHasExpectedServicesEnabled {
+function Rule_CFG100_ProjectShouldHaveTheExpectedServicesEnabled {
   # Standard model. Every service in ExpectedServices is switched on in Project settings,
   # Overview. CFG110 is the other half: nothing outside the list is on.
   param($Project)
   Test-StandardServicesRule -Project $Project -Code (Get-RuleCode $MyInvocation.MyCommand.Name) -Mode 'Missing'
 }
 
-function Rule_CFG110_ProjectDoesNotHaveUnexpectedServicesEnabled {
+function Rule_CFG110_ProjectShouldNotHaveUnexpectedServicesEnabled {
   # Standard model. No service outside ExpectedServices is switched on. CFG100 is the
   # other half: everything in the list is on.
   param($Project)
@@ -1023,31 +1223,31 @@ function Test-NamedProjectsServicesRule {
     -Note ("{0}: {1}" -f (Format-Count $items.Count $what $whats), (($items | ForEach-Object { $_.Title }) -join ', ')) -Items $items.ToArray()
 }
 
-function Rule_CFG120_HubProjectHasExpectedServicesEnabled {
+function Rule_CFG120_HubProjectShouldHaveTheExpectedServicesEnabled {
   # HubSpoke model. Every service in ExpectedHubServices is on in the HubProject.
   param($Project)
   Test-NamedProjectsServicesRule -Project $Project -Code (Get-RuleCode $MyInvocation.MyCommand.Name) -ProjectSetting 'HubProject' -ServicesSetting 'ExpectedHubServices' -Mode 'Missing' -Plural 'hub project'
 }
 
-function Rule_CFG122_HubProjectDoesNotHaveUnexpectedServicesEnabled {
+function Rule_CFG122_HubProjectShouldNotHaveUnexpectedServicesEnabled {
   # HubSpoke model. Nothing outside ExpectedHubServices is on in the HubProject.
   param($Project)
   Test-NamedProjectsServicesRule -Project $Project -Code (Get-RuleCode $MyInvocation.MyCommand.Name) -ProjectSetting 'HubProject' -ServicesSetting 'ExpectedHubServices' -Mode 'Extra' -Plural 'hub project'
 }
 
-function Rule_CFG130_SpokeProjectsHaveExpectedServicesEnabled {
+function Rule_CFG130_SpokeProjectsShouldHaveTheExpectedServicesEnabled {
   # HubSpoke model. Every service in ExpectedSpokeServices is on in every SpokeProjects project.
   param($Project)
   Test-NamedProjectsServicesRule -Project $Project -Code (Get-RuleCode $MyInvocation.MyCommand.Name) -ProjectSetting 'SpokeProjects' -ServicesSetting 'ExpectedSpokeServices' -Mode 'Missing' -Plural 'spoke projects'
 }
 
-function Rule_CFG132_SpokeProjectsDoNotHaveUnexpectedServicesEnabled {
+function Rule_CFG132_SpokeProjectsShouldNotHaveUnexpectedServicesEnabled {
   # HubSpoke model. Nothing outside ExpectedSpokeServices is on in any SpokeProjects project.
   param($Project)
   Test-NamedProjectsServicesRule -Project $Project -Code (Get-RuleCode $MyInvocation.MyCommand.Name) -ProjectSetting 'SpokeProjects' -ServicesSetting 'ExpectedSpokeServices' -Mode 'Extra' -Plural 'spoke projects'
 }
 
-function Rule_CFG140_AreasDefined {
+function Rule_CFG140_AreasShouldBeDefined {
   # The area tree has nodes under the root.
   param($Project)
   $code = Get-RuleCode $MyInvocation.MyCommand.Name
@@ -1063,7 +1263,7 @@ function Rule_CFG140_AreasDefined {
     -Note (Format-Count $rows.Count 'area defined' 'areas defined')
 }
 
-function Rule_CFG150_IterationsDefined {
+function Rule_CFG150_IterationsShouldBeDefined {
   # The iteration tree has nodes under the root.
   param($Project)
   $code = Get-RuleCode $MyInvocation.MyCommand.Name
@@ -1079,7 +1279,7 @@ function Rule_CFG150_IterationsDefined {
     -Note (Format-Count $rows.Count 'iteration defined' 'iterations defined')
 }
 
-function Rule_CFG155_IterationsFollowSafePiNaming {
+function Rule_CFG155_IterationsShouldFollowSAFePiNaming {
   # The iteration tree is SAFe-shaped: PIs sit directly under the root and are named YY.N
   # (26.1), sprints sit under their PI and are named YY.N.M (26.1.2) with the PI's name as
   # the prefix, and nothing goes deeper. A PI with no sprints yet is fine.
@@ -1110,7 +1310,7 @@ function Rule_CFG155_IterationsFollowSafePiNaming {
     -Singular "iteration breaks the SAFe naming pattern" -Plural "iterations break the SAFe naming pattern"
 }
 
-function Rule_CFG157_SprintNamesFollowTheAgreedPattern {
+function Rule_CFG157_SprintNamesShouldFollowTheAgreedPattern {
   # Every sprint name matches the SprintNamePattern setting, a regular expression such as
   # ^Sprint (\d{3})$; the flat-list alternative to CFG155. When the pattern captures a
   # number, the numbers must run without gaps.
@@ -1144,7 +1344,7 @@ function Rule_CFG157_SprintNamesFollowTheAgreedPattern {
     -Singular "sprint name or number breaks the pattern" -Plural "sprint names or numbers break the pattern" -Detail $detail
 }
 
-function Rule_CFG160_IterationsHaveDates {
+function Rule_CFG160_IterationsShouldHaveDates {
   # Every sprint (leaf iteration) has a start and a finish date.
   param($Project)
   $code = Get-RuleCode $MyInvocation.MyCommand.Name
@@ -1178,7 +1378,7 @@ function Get-Norm($Values) {
   return ($Values | Group-Object | Sort-Object Count, Name -Descending | Select-Object -First 1).Name
 }
 
-function Rule_CFG180_ConsistentIterationLengths {
+function Rule_CFG180_IterationLengthsShouldBeConsistent {
   # Every sprint (a dated leaf iteration of SprintMaxDays or fewer) is the same number of
   # days. SprintLengthDays (setting) is the norm when given; otherwise the most common
   # length is. Sprints of any other length are flagged. PI nodes are longer than
@@ -1205,7 +1405,7 @@ function Rule_CFG180_ConsistentIterationLengths {
     -Note ("{0} not {1} days ({2})" -f (Format-Count $odd.Count 'sprint is' 'sprints are'), $norm, $lengths) -Items $items
 }
 
-function Rule_CFG190_IterationsFollowTheSameCadence {
+function Rule_CFG190_IterationsShouldFollowTheSameCadence {
   # Every sprint starts on the same weekday and finishes on the same weekday, so the
   # calendar is one cadence: Wednesday to Tuesday, say, sprint after sprint. The most
   # common start and finish weekdays are the norm; any sprint off either is flagged.
@@ -1268,7 +1468,7 @@ function Get-TeamNameSets($Project) {
   }
 }
 
-function Rule_CFG305_ExpectedTeamsArePresent {
+function Rule_CFG305_ExpectedTeamsShouldBePresent {
   # Every team in the ExpectedTeams setting exists in the project. CFG307 is the other
   # half: nothing outside the list exists.
   param($Project)
@@ -1284,7 +1484,7 @@ function Rule_CFG305_ExpectedTeamsArePresent {
     -Singular "expected team is missing" -Plural "expected teams are missing" -Detail ($sets.Missing -join ', ')
 }
 
-function Rule_CFG307_NoUnexpectedTeamsPresent {
+function Rule_CFG307_NoUnexpectedTeamsShouldBePresent {
   # No team exists outside the ExpectedTeams setting; sub-groups that only need a filter
   # are area paths, not teams. CFG305 is the other half.
   param($Project)
@@ -1300,7 +1500,7 @@ function Rule_CFG307_NoUnexpectedTeamsPresent {
     -Singular "unexpected team is present" -Plural "unexpected teams are present" -Detail ($sets.Extra -join ', ')
 }
 
-function Rule_CFG315_TeamsAreNotOversized {
+function Rule_CFG315_TeamsShouldNotBeOversized {
   # No team has more than TeamMaxMembers (setting, 10); a team of 15 is two teams.
   param($Project)
   $code = Get-RuleCode $MyInvocation.MyCommand.Name
@@ -1322,7 +1522,7 @@ function Rule_CFG315_TeamsAreNotOversized {
     -Detail (($sizes | ForEach-Object { "$($_.Team): $($_.Count)" }) -join ', ')
 }
 
-function Rule_CFG335_EveryAreaIsCoveredByATeam {
+function Rule_CFG335_EveryAreaShouldBeCoveredByATeam {
   # Every area, the root included, is selected by at least one team, directly or through a
   # parent area selected with "include sub areas"; otherwise work there is on no backlog or
   # board. Reads each team's area settings (teamfieldvalues).
@@ -1481,7 +1681,7 @@ function Test-ParentRule {
 }
 
 # ---- Parent rules, one per type
-function Rule_WRK100_NoEpicsWithAParent {
+function Rule_WRK100_EpicsShouldNotHaveAParent {
   # Nothing sits above Epic (D3): no open Epic has a parent of any type.
   param($Project)
   $code = Get-RuleCode $MyInvocation.MyCommand.Name
@@ -1501,7 +1701,7 @@ function Rule_WRK100_NoEpicsWithAParent {
     -Singular "open Epic has a parent" -Plural "open Epics have a parent"
 }
 
-function Rule_WRK200_FeaturesHaveParentEpic {
+function Rule_WRK200_FeaturesShouldHaveAParentEpic {
   # Every open Feature has a parent, and that parent is an Epic (D4).
   param($Project)
   Test-ParentRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) `
@@ -1509,7 +1709,7 @@ function Rule_WRK200_FeaturesHaveParentEpic {
     -ParentTypes 'Epic' -ParentLabel 'Epic'
 }
 
-function Rule_WRK300_StoriesHaveParentFeature {
+function Rule_WRK300_StoriesShouldHaveAParentFeature {
   # Every open User Story (or Product Backlog Item, once the hub is on Scrum) has a
   # parent, and that parent is a Feature (D4).
   param($Project)
@@ -1518,7 +1718,7 @@ function Rule_WRK300_StoriesHaveParentFeature {
     -ParentTypes 'Feature' -ParentLabel 'Feature'
 }
 
-function Rule_WRK305_StoriesAreNotDirectChildrenOfAnEpic {
+function Rule_WRK305_StoriesShouldNotBeDirectChildrenOfAnEpic {
   # No open User Story or Product Backlog Item has an Epic as its parent; a Feature always
   # sits between them. WRK300 counts these among its wrong parents; this rule names them alone.
   param($Project)
@@ -1539,7 +1739,7 @@ function Rule_WRK305_StoriesAreNotDirectChildrenOfAnEpic {
     -Singular "open Story sits directly under an Epic" -Plural "open Stories sit directly under an Epic" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK400_BugsHaveParent {
+function Rule_WRK400_BugsShouldHaveAParent {
   # Every open Bug has a parent, and that parent is a Feature or a User Story (D16).
   param($Project)
   Test-ParentRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) `
@@ -1547,7 +1747,7 @@ function Rule_WRK400_BugsHaveParent {
     -ParentTypes 'Feature', 'User Story', 'Product Backlog Item' -ParentLabel 'Feature or User Story'
 }
 
-function Rule_WRK500_TasksHaveParentStoryOrBug {
+function Rule_WRK500_TasksShouldHaveAParentStoryOrBug {
   # Every open Task has a parent, and that parent is a User Story, Product Backlog Item
   # or Bug. Tasks are optional, but never orphans (D23).
   param($Project)
@@ -1695,19 +1895,19 @@ function Test-ActiveChildRule {
 }
 
 # ---- Epics (WRK1xx): WRK100 is above; these read the cached parent-child pairs
-function Rule_WRK110_ClosedEpicsHaveNoOpenChildren      { param($Project); Test-ClosedParentRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Epic' -ParentPlural 'Epics' -ChildPlural 'Features' }
-function Rule_WRK120_EpicsWithAllChildrenClosedAreClosed { param($Project); Test-AllChildrenClosedRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Epic' -ParentSingular 'Epic' -ParentPlural 'Epics' }
-function Rule_WRK130_EpicsWithActiveChildAreActive      { param($Project); Test-ActiveChildRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Epic' -ParentSingular 'Epic' -ParentPlural 'Epics' }
+function Rule_WRK110_ClosedEpicsShouldHaveNoOpenChildren      { param($Project); Test-ClosedParentRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Epic' -ParentPlural 'Epics' -ChildPlural 'Features' }
+function Rule_WRK120_EpicsWithAllChildrenClosedShouldBeClosed { param($Project); Test-AllChildrenClosedRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Epic' -ParentSingular 'Epic' -ParentPlural 'Epics' }
+function Rule_WRK130_EpicsWithAnActiveChildShouldBeActive      { param($Project); Test-ActiveChildRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Epic' -ParentSingular 'Epic' -ParentPlural 'Epics' }
 
 # ---- Features (WRK2xx): WRK200 is above
-function Rule_WRK210_ClosedFeaturesHaveNoOpenChildren      { param($Project); Test-ClosedParentRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Feature' -ParentPlural 'Features' -ChildPlural 'User Stories' }
-function Rule_WRK220_FeaturesWithAllChildrenClosedAreClosed { param($Project); Test-AllChildrenClosedRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Feature' -ParentSingular 'Feature' -ParentPlural 'Features' }
-function Rule_WRK230_FeaturesWithActiveChildAreActive      { param($Project); Test-ActiveChildRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Feature' -ParentSingular 'Feature' -ParentPlural 'Features' }
+function Rule_WRK210_ClosedFeaturesShouldHaveNoOpenChildren      { param($Project); Test-ClosedParentRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Feature' -ParentPlural 'Features' -ChildPlural 'User Stories' }
+function Rule_WRK220_FeaturesWithAllChildrenClosedShouldBeClosed { param($Project); Test-AllChildrenClosedRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Feature' -ParentSingular 'Feature' -ParentPlural 'Features' }
+function Rule_WRK230_FeaturesWithAnActiveChildShouldBeActive      { param($Project); Test-ActiveChildRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Feature' -ParentSingular 'Feature' -ParentPlural 'Features' }
 
 # ---- Stories (WRK3xx): WRK300 is above
-function Rule_WRK310_ClosedStoriesHaveNoOpenChildren      { param($Project); Test-ClosedParentRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes $script:StoryTypes -ParentPlural 'User Stories' -ChildPlural 'Tasks' }
-function Rule_WRK320_StoriesWithAllChildrenClosedAreClosed { param($Project); Test-AllChildrenClosedRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes $script:StoryTypes -ParentSingular 'User Story' -ParentPlural 'User Stories' }
-function Rule_WRK330_StoriesWithActiveChildAreActive      { param($Project); Test-ActiveChildRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes $script:StoryTypes -ParentSingular 'User Story' -ParentPlural 'User Stories' }
+function Rule_WRK310_ClosedStoriesShouldHaveNoOpenChildren      { param($Project); Test-ClosedParentRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes $script:StoryTypes -ParentPlural 'User Stories' -ChildPlural 'Tasks' }
+function Rule_WRK320_StoriesWithAllChildrenClosedShouldBeClosed { param($Project); Test-AllChildrenClosedRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes $script:StoryTypes -ParentSingular 'User Story' -ParentPlural 'User Stories' }
+function Rule_WRK330_StoriesWithAnActiveChildShouldBeActive      { param($Project); Test-ActiveChildRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes $script:StoryTypes -ParentSingular 'User Story' -ParentPlural 'User Stories' }
 
 
 # ---- Text fields (WRK160, WRK270, WRK360)
@@ -1743,7 +1943,7 @@ function Test-TextFieldsRule {
 }
 
 # ---- Epics (WRK1xx), continued
-function Rule_WRK140_EpicsLiveInTheRootArea {
+function Rule_WRK140_EpicsShouldLiveInTheRootArea {
   # Every open Epic sits in the project's root area, or in one of the EpicAreas (setting,
   # comma-separated area paths) when the portfolio has its own area; never in a team area.
   param($Project)
@@ -1757,7 +1957,7 @@ function Rule_WRK140_EpicsLiveInTheRootArea {
     -Singular "open Epic sits outside $($allowed -join ' or ')" -Plural "open Epics sit outside $($allowed -join ' or ')"
 }
 
-function Rule_WRK160_EpicsHaveADescription {
+function Rule_WRK160_EpicsShouldHaveADescription {
   # Every open Epic carries a value statement in its description: the business outcome it
   # delivers.
   param($Project)
@@ -1769,7 +1969,7 @@ function Rule_WRK160_EpicsHaveADescription {
     -Singular "open Epic has no description" -Plural "open Epics have no description"
 }
 
-function Rule_WRK165_EpicsHaveAcceptanceCriteria {
+function Rule_WRK165_EpicsShouldHaveAcceptanceCriteria {
   # Every open Epic has acceptance criteria that say how the Epic is known to be done. Only
   # where the type has the field.
   param($Project)
@@ -1793,14 +1993,14 @@ function Test-EmptyFieldRule {
     -Singular "open item carries $Label" -Plural "open items carry $Label" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK180_EpicsHaveNoEffort          { param($Project); Test-EmptyFieldRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types 'Epic' -Field 'Effort' -Label 'Effort' -Plural 'Epics' }
-function Rule_WRK185_EpicsHaveNoBusinessValue   { param($Project); Test-EmptyFieldRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types 'Epic' -Field 'BusinessValue' -Label 'Business Value' -Plural 'Epics' }
-function Rule_WRK280_FeaturesHaveNoEffort       { param($Project); Test-EmptyFieldRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types 'Feature' -Field 'Effort' -Label 'Effort' -Plural 'Features' }
-function Rule_WRK285_FeaturesHaveNoBusinessValue { param($Project); Test-EmptyFieldRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types 'Feature' -Field 'BusinessValue' -Label 'Business Value' -Plural 'Features' }
-function Rule_WRK390_StoriesHaveNoBusinessValue { param($Project); Test-EmptyFieldRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types $script:StoryTypes -Field 'BusinessValue' -Label 'Business Value' -Plural 'Stories' }
+function Rule_WRK180_EpicsShouldHaveNoEffort          { param($Project); Test-EmptyFieldRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types 'Epic' -Field 'Effort' -Label 'Effort' -Plural 'Epics' }
+function Rule_WRK185_EpicsShouldHaveNoBusinessValue   { param($Project); Test-EmptyFieldRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types 'Epic' -Field 'BusinessValue' -Label 'Business Value' -Plural 'Epics' }
+function Rule_WRK280_FeaturesShouldHaveNoEffort       { param($Project); Test-EmptyFieldRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types 'Feature' -Field 'Effort' -Label 'Effort' -Plural 'Features' }
+function Rule_WRK285_FeaturesShouldHaveNoBusinessValue { param($Project); Test-EmptyFieldRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types 'Feature' -Field 'BusinessValue' -Label 'Business Value' -Plural 'Features' }
+function Rule_WRK390_StoriesShouldHaveNoBusinessValue { param($Project); Test-EmptyFieldRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types $script:StoryTypes -Field 'BusinessValue' -Label 'Business Value' -Plural 'Stories' }
 
 # ---- Features (WRK2xx), continued
-function Rule_WRK270_FeaturesHaveADescription {
+function Rule_WRK270_FeaturesShouldHaveADescription {
   # Every open Feature has a description; a Feature is how the business reads what IT is doing.
   param($Project)
   $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter 'Feature') + (Get-OpenFilter)) `
@@ -1812,7 +2012,7 @@ function Rule_WRK270_FeaturesHaveADescription {
 }
 
 # ---- Stories (WRK3xx), continued
-function Rule_WRK360_SprintStoriesHaveADescriptionAndAcceptanceCriteria {
+function Rule_WRK360_SprintStoriesShouldHaveADescriptionAndAcceptanceCriteria {
   # Every Story or Bug in a sprint that has not ended has a description and acceptance
   # criteria: a shell story is a reminder, not a commitment, and the criteria are the
   # Definition of Ready and the source of the test cases.
@@ -1826,7 +2026,7 @@ function Rule_WRK360_SprintStoriesHaveADescriptionAndAcceptanceCriteria {
     -Singular "sprint Story lacks a description or acceptance criteria" -Plural "sprint Stories lack a description or acceptance criteria"
 }
 
-function Rule_WRK370_SprintStoriesAreNotOversized {
+function Rule_WRK370_SprintStoriesShouldNotBeOversized {
   # No Story or Bug in a sprint carries an estimate above SprintMaxEstimate (setting, 8);
   # a 13 is a Feature. The field name comes from the EstimateField setting.
   param($Project)
@@ -1842,7 +2042,7 @@ function Rule_WRK370_SprintStoriesAreNotOversized {
     -Singular "sprint item is larger than $max" -Plural "sprint items are larger than $max" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK372_StoriesAtTheTopOfTheScaleAreListedForChallenge {
+function Rule_WRK372_StoriesAtTheTopOfTheScaleShouldBeListedForChallenge {
   # Every open Story or Bug whose estimate equals ChallengeEstimate (setting, 5 say) is listed,
   # sprint or backlog, so the Product Owner can challenge it to be split or hear the team's
   # case. WRK370 catches anything larger. No setting, nothing checked.
@@ -1866,7 +2066,7 @@ function Rule_WRK372_StoriesAtTheTopOfTheScaleAreListedForChallenge {
 }
 
 # ---- Tasks (WRK5xx), continued
-function Rule_WRK510_TasksShareTheAreaPathOfTheirParent {
+function Rule_WRK510_TasksShouldShareTheAreaPathOfTheirParent {
   # Every open Task has the same Area Path as its parent; otherwise it drops off the
   # taskboard and the burndown.
   param($Project)
@@ -1893,7 +2093,7 @@ function Rule_WRK510_TasksShareTheAreaPathOfTheirParent {
     -Singular "Task is in a different area than its parent" -Plural "Tasks are in a different area than their parent"
 }
 
-function Rule_WRK520_TasksAreNotCreatedAheadOfTheSprint {
+function Rule_WRK520_TasksShouldNotBeCreatedAheadOfTheSprint {
   # No open Task sits under a Story or Bug that is in the backlog or in a sprint that has
   # not started; tasking happens in Sprint Planning, not weeks before. Tasks without a
   # parent are WRK500's business.
@@ -1921,7 +2121,7 @@ function Rule_WRK520_TasksAreNotCreatedAheadOfTheSprint {
     -Singular "Task sits under a Story that is not in a started sprint" -Plural "Tasks sit under Stories that are not in a started sprint"
 }
 
-function Rule_WRK530_SprintTasksHaveRemainingWork {
+function Rule_WRK530_SprintTasksShouldHaveRemainingWork {
   # Every current-sprint Task still to do or in progress (the Proposed and In Progress state
   # categories: To Do and In Progress on Scrum) has Remaining Work set, or the burndown is
   # flat by construction.
@@ -1935,7 +2135,7 @@ function Rule_WRK530_SprintTasksHaveRemainingWork {
     -Singular "current-sprint Task has no Remaining Work" -Plural "current-sprint Tasks have no Remaining Work"
 }
 
-function Rule_WRK560_TasksAreSizedAtADayOrLess {
+function Rule_WRK560_TasksShouldBeSizedAtADayOrLess {
   # Remaining Work on an open Task is at most TaskMaxHours (setting, 8); size the task so
   # that a day is a meaningful threshold.
   param($Project)
@@ -1949,7 +2149,7 @@ function Rule_WRK560_TasksAreSizedAtADayOrLess {
 }
 
 # ---- Testing (WRK6xx)
-function Rule_WRK600_SprintStoriesHaveALinkedTestCase {
+function Rule_WRK600_SprintStoriesShouldHaveALinkedTestCase {
   # Every Story or Bug in the current sprint has at least one Tested By link, one test per
   # acceptance criterion. Links come from the work items REST API.
   param($Project)
@@ -1973,7 +2173,7 @@ function Rule_WRK600_SprintStoriesHaveALinkedTestCase {
 
 #######################################################################################################################################################################
 #                                                   RULES: WRK 7xx to 9xx (generic: placement, state, fields, flow and staleness)                                    #
-function Rule_WRK980_CycleTimeStaysWithinTheSprintLength {
+function Rule_WRK980_CycleTimeShouldStayWithinTheSprintLength {
   # Stories and Bugs completed in the last CycleWindowDays (setting, 90) while in a sprint
   # have a Cycle Time no longer than that sprint; longer means the board was moved at Sprint
   # Review, not when the work finished. Items that never went In Progress have no cycle time
@@ -2072,7 +2272,7 @@ function Get-TypeCounts($Items) {
 }
 
 # ---- Hierarchy and placement (WRK7xx)
-function Rule_WRK700_NoSameTypeParentLinks {
+function Rule_WRK700_ParentChildLinksShouldNotJoinItemsOfTheSameType {
   # No parent-child link between two items of the same type: no Feature under a
   # Feature, no Epic under an Epic, no Task under a Task.
   param($Project)
@@ -2112,7 +2312,7 @@ function Rule_WRK700_NoSameTypeParentLinks {
     -Note ((Format-Count $items.Count "parent link joins" "parent links join") + " two items of the same type") -Items ($items | Sort-Object Type, Id)
 }
 
-function Rule_WRK715_RemovedParentsHaveNoOpenChildren {
+function Rule_WRK715_RemovedParentsShouldHaveNoOpenChildren {
   # No open item sits under a Removed Epic, Feature, Story or Bug; Removed does not cascade,
   # so archiving a parent strands its children.
   param($Project)
@@ -2136,7 +2336,7 @@ function Rule_WRK715_RemovedParentsHaveNoOpenChildren {
     -Singular "open item sits under a Removed parent" -Plural "open items sit under Removed parents" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK720_EpicsAndFeaturesAreNotInASprint {
+function Rule_WRK720_EpicsAndFeaturesShouldNotBeInASprint {
   # Epics and Features live at the root or PI level of the iteration tree, never in a
   # sprint (an iteration of SprintMaxDays or fewer).
   param($Project)
@@ -2149,7 +2349,7 @@ function Rule_WRK720_EpicsAndFeaturesAreNotInASprint {
     -Singular "Epic or Feature sits in a sprint" -Plural "Epics and Features sit in a sprint" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK730_OpenItemsAreNotInAPastIteration {
+function Rule_WRK730_OpenItemsShouldNotBeInAPastIteration {
   # Nothing open is left in an iteration that has already ended.
   param($Project)
   $code = Get-RuleCode $MyInvocation.MyCommand.Name
@@ -2161,7 +2361,7 @@ function Rule_WRK730_OpenItemsAreNotInAPastIteration {
     -Singular "open item sits in a past iteration" -Plural "open items sit in a past iteration" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK740_ExecutionItemsAreNotInTheRootArea {
+function Rule_WRK740_StoriesBugsAndTasksShouldNotBeInTheRootArea {
   # Stories, Bugs and Tasks belong to a team area, never the project root.
   param($Project)
   $code = Get-RuleCode $MyInvocation.MyCommand.Name
@@ -2174,7 +2374,7 @@ function Rule_WRK740_ExecutionItemsAreNotInTheRootArea {
     -Singular "open item sits in the root area" -Plural "open items sit in the root area" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK785_ItemsAreNotPlannedTooFarAhead {
+function Rule_WRK785_ItemsShouldNotBePlannedTooFarAhead {
   # No open Story, Bug or Task sits in a sprint that starts more than PlanAheadSprints
   # (setting, 1) sprints from today; pre-bucketing is a plan nobody made. The sprint length
   # is the most common one in the tree, SprintMaxDays when there are no dated sprints.
@@ -2197,7 +2397,7 @@ function Rule_WRK785_ItemsAreNotPlannedTooFarAhead {
 }
 
 # ---- State and fields (WRK8xx)
-function Rule_WRK800_ItemsAreNotClosedInBatches {
+function Rule_WRK800_ItemsShouldNotBeClosedInBatches {
   # Closed means the DoD was met that day, not a batch at Sprint end (D21). Flags groups of
   # BatchSize or more items closed within the same minute over the last BatchWindowDays.
   param($Project)
@@ -2223,7 +2423,7 @@ function Rule_WRK800_ItemsAreNotClosedInBatches {
     -Note ("{0} of {1}+ items closed in the same minute" -f $batches, $size) -Items $items
 }
 
-function Rule_WRK810_ActiveItemsHaveAnOwner {
+function Rule_WRK810_ActiveItemsShouldHaveAnOwner {
   # Anything in progress is assigned to someone.
   param($Project)
   $code = Get-RuleCode $MyInvocation.MyCommand.Name
@@ -2258,7 +2458,7 @@ function Test-OwnerRule {
   }
 }
 
-function Rule_WRK815_EpicsAndFeaturesHaveAnOwner {
+function Rule_WRK815_EpicsAndFeaturesShouldHaveAnOwner {
   # Every open Epic and Feature is assigned, and to a Product Owner when ProductOwners is
   # set: the PO owns the what, the team owns the flow. WRK190 and WRK290 are the same check
   # one type at a time; turn on one form or the other.
@@ -2266,26 +2466,26 @@ function Rule_WRK815_EpicsAndFeaturesHaveAnOwner {
   Test-OwnerRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types @('Epic', 'Feature') -Singular 'Epic or Feature' -Plural 'Epics and Features'
 }
 
-function Rule_WRK190_EpicsAreAssignedToTheProductOwner {
+function Rule_WRK190_EpicsShouldBeAssignedToTheProductOwner {
   # Every open Epic is assigned to one of the ProductOwners (setting).
   param($Project)
   Test-OwnerRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types 'Epic' -Singular 'Epic' -Plural 'Epics'
 }
 
-function Rule_WRK290_FeaturesAreAssignedToTheProductOwner {
+function Rule_WRK290_FeaturesShouldBeAssignedToTheProductOwner {
   # Every open Feature is assigned to one of the ProductOwners (setting).
   param($Project)
   Test-OwnerRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types 'Feature' -Singular 'Feature' -Plural 'Features'
 }
 
-function Rule_WRK395_StoriesAreAssignedToTheProductOwner {
+function Rule_WRK395_StoriesShouldBeAssignedToTheProductOwner {
   # Every open User Story or Product Backlog Item is assigned to one of the ProductOwners
   # (setting); the Product Owner owns the backlog item, the doers own its Tasks.
   param($Project)
   Test-OwnerRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Types $script:StoryTypes -Singular 'Story' -Plural 'Stories'
 }
 
-function Rule_WRK820_NoItemsParkedInResolved {
+function Rule_WRK820_ItemsShouldNotBeParkedInResolved {
   # Resolved is inside the Cycle Time span, not a place to park work (D11, D21). Flags
   # items that have sat in the Resolved category longer than ResolvedMaxDays.
   param($Project)
@@ -2299,7 +2499,7 @@ function Rule_WRK820_NoItemsParkedInResolved {
     -Singular "item has sat in Resolved for over $days days" -Plural "items have sat in Resolved for over $days days" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK850_SprintItemsHaveAnEstimate {
+function Rule_WRK850_SprintItemsShouldHaveAnEstimate {
   # Every Story, and every Bug when Bugs are managed as requirements (BugsAreRequirements
   # setting), in a sprint carries an estimate (D8, D13). The field name comes from the
   # EstimateField setting (StoryPoints on Agile, Effort on Scrum).
@@ -2315,7 +2515,7 @@ function Rule_WRK850_SprintItemsHaveAnEstimate {
     -Singular "sprint item has no estimate" -Plural "sprint items have no estimate" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK860_EstimatesAreOnTheAgreedScale {
+function Rule_WRK860_EstimatesShouldBeOnTheAgreedScale {
   # Every open Story, and every Bug when BugsAreRequirements is on, carries either no
   # estimate or one of the values in EstimateScale (setting, comma-separated: 1,2,3,5 say).
   # An empty estimate is WRK850's business. No setting, nothing checked.
@@ -2337,7 +2537,7 @@ function Rule_WRK860_EstimatesAreOnTheAgreedScale {
 }
 
 # ---- Flow and staleness (WRK9xx)
-function Rule_WRK900_NoStaleOpenItems {
+function Rule_WRK900_OpenItemsShouldNotGoStale {
   # Nothing open has gone untouched for more than StaleDays.
   param($Project)
   $code = Get-RuleCode $MyInvocation.MyCommand.Name
@@ -2640,7 +2840,7 @@ function Get-TitleStem([string]$Title) {
 
 # ---- Organization: users and licences (CFG02x), extensions (CFG060)
 
-function Rule_CFG026_PaidAccessLevelsAreInUse {
+function Rule_CFG026_PaidAccessLevelsShouldBeInUse {
   # Every account the organization pays for (Basic or Basic + Test Plans bought through the
   # organization) has signed in within LicenseIdleDays (setting, 90); a paid seat nobody uses
   # is a cost with no board behind it. Visual Studio subscribers and Stakeholders are free
@@ -2662,7 +2862,7 @@ function Rule_CFG026_PaidAccessLevelsAreInUse {
     -Singular "paid account unused for over $days days" -Plural "paid accounts unused for over $days days"
 }
 
-function Rule_CFG027_TestPlansLicensesAreLimitedToTheListedAuthors {
+function Rule_CFG027_BasicTestPlansAccessShouldBeLimitedToTheListedAuthors {
   # Only the accounts in TestPlansUsers (setting; names or emails) hold the Basic + Test
   # Plans access level, so a lapsed trial or a one-off grant is not still being billed.
   # Organization level, so it runs once.
@@ -2683,7 +2883,7 @@ function Rule_CFG027_TestPlansLicensesAreLimitedToTheListedAuthors {
     -Singular "account outside TestPlansUsers holds Basic + Test Plans" -Plural "accounts outside TestPlansUsers hold Basic + Test Plans"
 }
 
-function Rule_CFG029_TestAccountsHoldNoPaidAccess {
+function Rule_CFG029_TestAccountsShouldHoldNoPaidAccess {
   # The test and demo accounts in TestAccounts (setting; names or emails) hold Stakeholder
   # access or none, so an account made for a demo is not a paid seat. Organization level.
   param($Project)
@@ -2702,7 +2902,7 @@ function Rule_CFG029_TestAccountsHoldNoPaidAccess {
     -Singular "test account holds paid access" -Plural "test accounts hold paid access"
 }
 
-function Rule_CFG060_InstalledExtensionsMatchTheAgreedList {
+function Rule_CFG060_InstalledExtensionsShouldMatchTheAgreedList {
   # The organization's installed extensions are exactly ExpectedExtensions (setting; names
   # such as "Split!" or publisher.extension ids). An extension that was dropped is flagged
   # until it is uninstalled, and a missing one until it is installed. Built-in extensions
@@ -2737,7 +2937,7 @@ function Rule_CFG060_InstalledExtensionsMatchTheAgreedList {
 
 # ---- Process: work item types, states and fields (CFG2xx)
 
-function Rule_CFG225_WorkItemTypesHaveTheAgreedStates {
+function Rule_CFG225_WorkItemTypesShouldHaveTheAgreedStates {
   # Each work item type named in ExpectedStates (setting, an object: "Product Backlog Item":
   # "New, Ready, In Progress, Done, Removed") has exactly those states in the project, so a
   # rename leaves no Approved or Committed behind and nothing extra crept in.
@@ -2772,7 +2972,7 @@ function Rule_CFG225_WorkItemTypesHaveTheAgreedStates {
     -Singular "type differs from its agreed states" -Plural "types differ from their agreed states" -Detail (($items | ForEach-Object { $_.Title }) -join ', ')
 }
 
-function Rule_CFG226_NoItemsSitInAHiddenState {
+function Rule_CFG226_NoItemsShouldSitInAHiddenState {
   # No work item, Closed and Removed included, is in a state its type no longer shows:
   # hiding or removing a state in the process does not move the items in it, so they drop
   # off every board column and out of every state-based query. Counts come from an
@@ -2802,7 +3002,7 @@ function Get-RetiredTypeNames($Project, [switch]$DisabledOnly) {
   return @($names | Where-Object { $_ } | Sort-Object -Unique)
 }
 
-function Rule_CFG230_RetiredWorkItemTypesHaveNoOpenItems {
+function Rule_CFG230_RetiredWorkItemTypesShouldHaveNoOpenItems {
   # Nothing open remains on a type that is disabled in the process or listed in RetiredTypes
   # (setting); the work moved to the type that replaced it.
   param($Project)
@@ -2818,7 +3018,7 @@ function Rule_CFG230_RetiredWorkItemTypesHaveNoOpenItems {
     -Singular "open item is on a retired type" -Plural "open items are on a retired type" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_CFG232_DisabledWorkItemTypesHoldNoItems {
+function Rule_CFG232_DisabledWorkItemTypesShouldHoldNoItems {
   # No work item of any state, Closed and Removed included, sits on a type disabled in the
   # process (Bug switched off, say): the type is gone from the New menu but its items are
   # still in queries, Analytics and history, and nobody can create the replacement links.
@@ -2836,7 +3036,7 @@ function Rule_CFG232_DisabledWorkItemTypesHoldNoItems {
     -Singular "item is on a disabled type" -Plural "items are on a disabled type" -Detail "$($types -join ', '); $byState"
 }
 
-function Rule_CFG247_PicklistFieldsDoNotAllowCustomValues {
+function Rule_CFG247_PicklistFieldsShouldNotAllowCustomValues {
   # Every field in PicklistFields (setting; reference names such as Custom.Category, or
   # names) is a picklist with "allow users to set their own values" off, so a category stays
   # a category and does not turn into free text. Fields are organization level, so it runs once.
@@ -2861,7 +3061,7 @@ function Rule_CFG247_PicklistFieldsDoNotAllowCustomValues {
     -Singular "picklist field accepts custom values or is not a picklist" -Plural "picklist fields accept custom values or are not picklists" -Detail (($items | ForEach-Object { $_.Title }) -join ', ')
 }
 
-function Rule_CFG248_RetiredFieldsAreReadOnly {
+function Rule_CFG248_RetiredFieldsShouldBeReadOnly {
   # Every field in RetiredFields (setting; reference names, migration leftovers such as
   # Custom.LegacyId) is read-only wherever it sits on a type of the project's process: the
   # field is read-only on the type, or an enabled rule makes it read-only (for everyone
@@ -2917,7 +3117,7 @@ function Get-QueryPath($Project, [string]$Id) {
   return $script:QueryPathCache[$key]
 }
 
-function Rule_CFG386_DashboardWidgetsUseSharedQueries {
+function Rule_CFG386_DashboardWidgetsShouldUseSharedQueries {
   # No widget on a team or project dashboard reads a query from someone's My Queries: the
   # widget shows nothing to anyone else, so the dashboard looks broken. A query the PAT owner
   # cannot read is someone else's private query, or deleted; one under "My Queries" is the
@@ -2982,14 +3182,14 @@ function Test-FinishedChildRule {
     -Singular "unstarted $ParentSingular has a finished child" -Plural "unstarted $ParentPlural have a finished child"
 }
 
-function Rule_WRK135_EpicsWithAFinishedChildAreStarted    { param($Project); Test-FinishedChildRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Epic' -ParentSingular 'Epic' -ParentPlural 'Epics' }
-function Rule_WRK235_FeaturesWithAFinishedChildAreStarted { param($Project); Test-FinishedChildRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Feature' -ParentSingular 'Feature' -ParentPlural 'Features' }
-function Rule_WRK335_StoriesWithAFinishedChildAreStarted  { param($Project); Test-FinishedChildRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes $script:StoryTypes -ParentSingular 'Story' -ParentPlural 'Stories' }
+function Rule_WRK135_EpicsWithAFinishedChildShouldBeStarted    { param($Project); Test-FinishedChildRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Epic' -ParentSingular 'Epic' -ParentPlural 'Epics' }
+function Rule_WRK235_FeaturesWithAFinishedChildShouldBeStarted { param($Project); Test-FinishedChildRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes 'Feature' -ParentSingular 'Feature' -ParentPlural 'Features' }
+function Rule_WRK335_StoriesWithAFinishedChildShouldBeStarted  { param($Project); Test-FinishedChildRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -ParentTypes $script:StoryTypes -ParentSingular 'Story' -ParentPlural 'Stories' }
 
 
 # ---- Epics and Features: acceptance criteria and value (WRK167, WRK168, WRK268)
 
-function Rule_WRK167_EpicsHaveEnoughAcceptanceCriteria {
+function Rule_WRK167_EpicsShouldHaveAtLeastNAcceptanceCriteria {
   # Every open Epic with acceptance criteria lists at least AcMinItems (setting, 3) of them,
   # counted as list bullets, or as lines when there are no bullets: one line is a hope, three
   # describe the outcome. An Epic with none is WRK165's business.
@@ -3043,7 +3243,7 @@ function Get-RefinedRows($Project, [string[]]$Types, [switch]$IncludeSprint) {
   })
 }
 
-function Rule_WRK168_RefinedEpicsHaveAValueClause {
+function Rule_WRK168_RefinedEpicsShouldHaveAValueClause {
   # An Epic that is Ready (ReadyState setting) or in progress says who benefits and why: its
   # description has a value clause ("so that", ValueClausePattern setting).
   param($Project)
@@ -3051,7 +3251,7 @@ function Rule_WRK168_RefinedEpicsHaveAValueClause {
     -PassNote "Every Ready or active Epic states its value" -Singular "Ready or active Epic has no value clause" -Plural "Ready or active Epics have no value clause"
 }
 
-function Rule_WRK268_RefinedFeaturesHaveAValueClause {
+function Rule_WRK268_RefinedFeaturesShouldHaveAValueClause {
   # The Feature form of WRK168.
   param($Project)
   Test-ValueClauseRule -Project $Project -RuleCode (Get-RuleCode $MyInvocation.MyCommand.Name) -Rows (Get-RefinedRows $Project @('Feature')) `
@@ -3061,7 +3261,7 @@ function Rule_WRK268_RefinedFeaturesHaveAValueClause {
 
 # ---- Stories: value, shells and the Definition of Ready (WRK340 to WRK357)
 
-function Rule_WRK340_RefinedStoriesHaveAValueClause {
+function Rule_WRK340_RefinedStoriesShouldHaveAValueClause {
   # A Story that is Ready (ReadyState setting), in progress, or in a sprint that has not
   # ended says why it is worth doing: its description has a value clause ("so that",
   # ValueClausePattern setting). "As a ... I want ..." with no "so that" was never refined
@@ -3071,7 +3271,7 @@ function Rule_WRK340_RefinedStoriesHaveAValueClause {
     -PassNote "Every refined Story states its value" -Singular "refined Story has no value clause" -Plural "refined Stories have no value clause"
 }
 
-function Rule_WRK345_OpenStoriesAreFilledInPromptly {
+function Rule_WRK345_OpenStoriesShouldBeFilledInPromptly {
   # Any open Story created more than ShellMaxDays (setting, 5) working days ago has a
   # description and acceptance criteria, sprint or backlog: a shell is a placeholder for a
   # few days, not a way of life. The backlog form of WRK360.
@@ -3106,7 +3306,7 @@ function Add-NoReadyStateResult($Project, [string]$Code) {
   Add-Result -Project $Project -Rule $Code -Status $script:StatusPass -Description "No ReadyState setting; nothing checked." -Note "No ReadyState setting"
 }
 
-function Rule_WRK352_ReadyStoriesMeetTheDefinitionOfReady {
+function Rule_WRK352_ReadyStoriesShouldMeetTheDefinitionOfReady {
   # A Story in the ReadyState state (setting, Ready) has a description, acceptance criteria
   # and a parent Feature: the base of every team's Definition of Ready, checked when the
   # Story is marked Ready rather than when it lands in a sprint. WRK355 adds the estimate and
@@ -3133,7 +3333,7 @@ function Rule_WRK352_ReadyStoriesMeetTheDefinitionOfReady {
     -Singular "Ready Story falls short of the Definition of Ready" -Plural "Ready Stories fall short of the Definition of Ready" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK355_ReadyStoriesHaveAnEstimate {
+function Rule_WRK355_ReadyStoriesShouldHaveAnEstimate {
   # Every Story in the ReadyState state carries an estimate (EstimateField setting): sizing
   # is part of refinement, the last step before Ready, not of Sprint Planning. Tightens WRK850.
   param($Project)
@@ -3159,7 +3359,7 @@ function Get-ChildTaskMap($Project) {
   return $map
 }
 
-function Rule_WRK356_ReadyStoriesHaveAtLeastOneTask {
+function Rule_WRK356_ReadyStoriesShouldHaveAtLeastOneTask {
   # Every Story in the ReadyState state has at least one child Task, so the team has thought
   # through how it will be built before it is pulled into a sprint. WRK357 is the stricter
   # form; turn on one or the other.
@@ -3173,7 +3373,7 @@ function Rule_WRK356_ReadyStoriesHaveAtLeastOneTask {
     -Singular "Ready Story has no Tasks" -Plural "Ready Stories have no Tasks" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK357_ReadyStoriesAreBrokenIntoEstimatedTasks {
+function Rule_WRK357_ReadyStoriesShouldBeBrokenIntoEstimatedTasks {
   # A Story in the ReadyState state, or in a sprint that has not started, has at least one
   # child Task and every open child Task has Remaining Work; with PreAssignTasks (setting,
   # false) each open Task also has an Assigned To. For teams that task out in refinement.
@@ -3205,7 +3405,7 @@ function Rule_WRK357_ReadyStoriesAreBrokenIntoEstimatedTasks {
 
 # ---- Bugs (WRK420)
 
-function Rule_WRK420_NoBugsCreatedAfterTheTypeIsRetired {
+function Rule_WRK420_NoBugsShouldBeCreatedAfterTheTypeIsRetired {
   # No Bug was created on or after BugRetiredDate (setting, yyyy-MM-dd); work that looks like
   # a bug is a Story with the agreed marker. CFG230 catches the open ones of any age.
   param($Project)
@@ -3225,7 +3425,7 @@ function Rule_WRK420_NoBugsCreatedAfterTheTypeIsRetired {
 
 # ---- Tasks: flow during the sprint (WRK545, WRK550)
 
-function Rule_WRK545_RemainingWorkMovesOnInProgressTasks {
+function Rule_WRK545_RemainingWorkShouldMoveOnInProgressTasks {
   # An In Progress Task has had its Remaining Work changed within RemainingWorkMaxDays
   # (setting, 1) working days, counted from when it went In Progress: Task hours are updated
   # at least by the end of each day, or the burndown is a guess. Reads the Task's revisions.
@@ -3263,7 +3463,7 @@ function Rule_WRK545_RemainingWorkMovesOnInProgressTasks {
     -Singular "In Progress Task has stale Remaining Work" -Plural "In Progress Tasks have stale Remaining Work"
 }
 
-function Rule_WRK550_TasksDoNotStayInProgressTooLong {
+function Rule_WRK550_TasksShouldNotStayInProgressForMoreThanADay {
   # A Task In Progress for more than TaskMaxDays (setting, 1) working days is blocked or was
   # never a Task; it belongs in the Daily Scrum. Measured from the last state change.
   param($Project)
@@ -3310,7 +3510,7 @@ function Get-BacklogLevelMap($Project) {
   return $map
 }
 
-function Rule_WRK705_ParentChildLinksFollowTheBacklogHierarchy {
+function Rule_WRK705_ParentChildLinksShouldFollowTheBacklogHierarchy {
   # Every parent sits on a higher backlog level than its child: Epic over Feature, Feature
   # over Story, Story or Bug over Task. A Task as the parent of a Product Backlog Item is
   # upside down and drops both off the board. Levels come from the backlog configuration
@@ -3343,7 +3543,7 @@ function Rule_WRK705_ParentChildLinksFollowTheBacklogHierarchy {
 
 # ---- Backlog order (WRK790, WRK795, WRK796)
 
-function Rule_WRK790_ActiveItemsRankAboveNewItems {
+function Rule_WRK790_ActiveItemsShouldRankAboveNewItems {
   # Within each team backlog no In Progress Story ranks below one that has not started (New,
   # or Ready): working on position 11 while 1 to 6 are untouched means the order is not the
   # plan. Each item is reported once, for the first team backlog it shows on.
@@ -3369,7 +3569,7 @@ function Rule_WRK790_ActiveItemsRankAboveNewItems {
     -Singular "active Story ranks below items not started" -Plural "active Stories rank below items not started" -Detail (Get-TypeCounts $items.ToArray())
 }
 
-function Rule_WRK795_BacklogOrderFollowsTheSprint {
+function Rule_WRK795_BacklogOrderShouldFollowTheSprint {
   # In each team backlog the current sprint's Stories rank above the next sprint's, which rank
   # above later sprints', which rank above unscheduled ones; within each group In Progress
   # ranks above Ready (ReadyState), which ranks above New. Reports the fewest items that would
@@ -3409,7 +3609,7 @@ function Rule_WRK795_BacklogOrderFollowsTheSprint {
     -Singular "Story is out of sprint and state order" -Plural "Stories are out of sprint and state order" -Detail (Get-TypeCounts $items.ToArray())
 }
 
-function Rule_WRK796_BacklogOrderIsChangedOnlyByTheProductOwners {
+function Rule_WRK796_BacklogOrderShouldBeChangedOnlyByTheProductOwners {
   # Over the last BacklogOrderWindowDays (setting, 30), every change to the backlog order
   # (Backlog Priority on Epics, Features and Stories) was made by one of BacklogOrderOwners
   # (setting; defaults to ProductOwners): the Product Owner orders the backlog and the team
@@ -3462,7 +3662,7 @@ function Rule_WRK796_BacklogOrderIsChangedOnlyByTheProductOwners {
 
 # ---- Fields and age (WRK888, WRK905, WRK917, WRK923)
 
-function Rule_WRK888_UnusedFieldsStayAtTheirDefaults {
+function Rule_WRK888_UnusedFieldsShouldStayAtTheirDefaults {
   # The fields in UnusedFields (setting; Analytics column names such as OriginalEstimate,
   # CompletedWork, or Name=default such as Priority=2) hold nothing, or their default, on open
   # items, or on every item created since UnusedFieldsSince (setting, yyyy-MM-dd) when set:
@@ -3501,7 +3701,7 @@ function Rule_WRK888_UnusedFieldsStayAtTheirDefaults {
     -Singular "item carries a value in an unused field" -Plural "items carry a value in an unused field" -Detail ((Get-TypeCounts $items.ToArray()) + $extra)
 }
 
-function Rule_WRK905_OldClosedItemsAreRemoved {
+function Rule_WRK905_ClosedItemsOlderThanNDaysShouldBeRemoved {
   # Where a client archives by state, anything Done longer than RemoveAfterDays (setting,
   # 365) is moved to Removed, so boards and queries stay light. Off unless the client works
   # that way.
@@ -3515,7 +3715,7 @@ function Rule_WRK905_OldClosedItemsAreRemoved {
     -Singular "item has been Done for more than $days days" -Plural "items have been Done for more than $days days" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK917_NoOpenItemsPastTheMaximumAge {
+function Rule_WRK917_OpenItemsShouldNotBeOlderThanNDays {
   # Nothing open was created more than MaxAgeDays (setting, 365) ago, whatever its activity:
   # ask the owner at eleven months, remove at twelve. WRK900 is about items nobody touches;
   # this one catches the ones touched forever and never finished.
@@ -3529,7 +3729,7 @@ function Rule_WRK917_NoOpenItemsPastTheMaximumAge {
     -Singular "open item is older than $days days" -Plural "open items are older than $days days" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK923_TitlesDoNotCarryDatesOrDeadlines {
+function Rule_WRK923_TitlesShouldNotCarryDatesOrDeadlines {
   # No open item's title carries a date or a deadline (TitleDatePattern setting; by default
   # 9/21, 9/21/26, NLT, "due 10"): a hard deadline goes in Target Date, where WRK925 can see
   # it, and a date in a title goes stale while the item lives on.
@@ -3545,7 +3745,7 @@ function Rule_WRK923_TitlesDoNotCarryDatesOrDeadlines {
 
 # ---- Sprint boundaries (WRK945, WRK947, WRK949)
 
-function Rule_WRK945_ItemsAreNotCarriedOverBetweenSprints {
+function Rule_WRK945_ItemsShouldNotBeCarriedOverBetweenSprints {
   # The share of the current sprint's Stories (and Bugs when they are requirements) that
   # were also in the previous sprint stays at or below CarryoverMaxPercent (setting, 10).
   # Unfinished work goes back to the backlog and comes back only if the Product Owner orders
@@ -3593,7 +3793,7 @@ function Rule_WRK945_ItemsAreNotCarriedOverBetweenSprints {
   Add-Result -Project $Project -Rule $code -Status $script:StatusWarning -Description "Carryover above $max%: $summary." -Note "$worst% of the sprint carried over, limit $max%" -Items @($items | Sort-Object Type, Id)
 }
 
-function Rule_WRK947_NoStoriesSplitAtSprintEnd {
+function Rule_WRK947_StoriesShouldNotBeSplitAtSprintEnd {
   # No Story was created in the last SplitWindowDays (setting, 2) of a sprint, or the first
   # day of the next, as a split of a Story in that sprint: a Related link to it, Tasks
   # reparented from it (read from revisions), or the same title once split markers are
@@ -3664,7 +3864,7 @@ function Rule_WRK947_NoStoriesSplitAtSprintEnd {
     -Singular "Story was split off at a sprint end" -Plural "Stories were split off at a sprint end"
 }
 
-function Rule_WRK949_NoSerialPhaseStories {
+function Rule_WRK949_StoriesShouldNotBeSerialPhases {
   # No title stem recurs with an incrementing number across sprints (Rollout Phase 7, Rollout
   # Phase 8): the same work renamed each sprint is carryover by another name. Looks at Stories
   # created in the last SerialWindowDays (setting, 180) whose title matches SerialTitlePattern
@@ -3850,7 +4050,7 @@ function Get-UpdateField($Update, [string]$Ref) {
 
 # ---- Epics (WRK150 to WRK170)
 
-function Rule_WRK150_ActiveEpicsHaveAtLeastOneChildFeature {
+function Rule_WRK150_ActiveEpicsShouldHaveAtLeastOneChildFeature {
   # An Epic in progress (In Progress or Resolved category) has at least one child Feature in
   # any state but Removed; otherwise it is a folder or a large Story, not an Epic that has been
   # broken down. Children come from the cached parent-child pairs (same project).
@@ -3870,7 +4070,7 @@ function Rule_WRK150_ActiveEpicsHaveAtLeastOneChildFeature {
     -Singular "active Epic has no child Feature" -Plural "active Epics have no child Feature"
 }
 
-function Rule_WRK170_NoOpenEpicsFromAPastFiscalYear {
+function Rule_WRK170_EpicsFromAPastFiscalYearShouldNotBeOpen {
   # No open Epic's title names a past fiscal year: matching PastPeriodPattern (setting; by
   # default FY24, FY 2024, FY'24) with a year before the current fiscal year, which starts in
   # FiscalYearStartMonth (setting, 7 for July). A pattern without a named group "year" counts
@@ -3903,7 +4103,7 @@ function Rule_WRK170_NoOpenEpicsFromAPastFiscalYear {
 
 # ---- Features (WRK240 to WRK297)
 
-function Rule_WRK240_FeaturesHaveChildrenOnceStarted {
+function Rule_WRK240_FeaturesShouldHaveChildrenOnceStarted {
   # A Feature that is in progress (In Progress or Resolved category), or that sits in a PI (a
   # dated iteration longer than SprintMaxDays) that has started, has at least one child Story
   # or Bug in any state but Removed; otherwise it was never broken down and is a large Story
@@ -3932,7 +4132,7 @@ function Rule_WRK240_FeaturesHaveChildrenOnceStarted {
     -Singular "started Feature has no child Story" -Plural "started Features have no child Story"
 }
 
-function Rule_WRK250_FeaturesThatSpanTeamAreasSitInTheRootArea {
+function Rule_WRK250_FeaturesThatSpanTeamAreasShouldSitInTheRootArea {
   # An open Feature whose children (any state but Removed) belong to more than one delivery
   # team sits in the project's root area, or another area no single delivery team owns (a
   # portfolio area above the teams), not in one team's area. Each item is placed with the
@@ -3969,7 +4169,7 @@ function Rule_WRK250_FeaturesThatSpanTeamAreasSitInTheRootArea {
     -Singular "Feature spans team areas but sits in a team area" -Plural "Features span team areas but sit in a team area"
 }
 
-function Rule_WRK260_IntakeItemsGetADisposition {
+function Rule_WRK260_IntakeItemsShouldGetADisposition {
   # An open Feature created more than DispositionMaxDays (setting, 10) days ago has a value in
   # DispositionField (setting, Custom.Disposition); without one the Business Response Time
   # clock is still running. A process without the field passes with a note.
@@ -3997,7 +4197,7 @@ function Rule_WRK260_IntakeItemsGetADisposition {
     -Singular "open Feature older than $days days has no $field" -Plural "open Features older than $days days have no $field"
 }
 
-function Rule_WRK296_EveryTeamAreaHasAHoldingFeature {
+function Rule_WRK296_EveryTeamAreaShouldHaveAHoldingFeature {
   # Each delivery team (backlog items level on) owns exactly one open Feature whose title
   # matches HoldingFeaturePattern (setting, wildcard, "Unparented * work"), so a Story with no
   # natural parent still has one in the team's own area. A Feature belongs to the team whose
@@ -4027,7 +4227,7 @@ function Rule_WRK296_EveryTeamAreaHasAHoldingFeature {
     -Singular "team does not have exactly one holding Feature" -Plural "teams do not have exactly one holding Feature" -Detail (($items | ForEach-Object { $_.Title }) -join ', ')
 }
 
-function Rule_WRK297_HoldingFeaturesStaySmall {
+function Rule_WRK297_HoldingFeaturesShouldStaySmall {
   # A holding Feature (title matching HoldingFeaturePattern) has no more than HoldingMaxItems
   # (setting, 10) open children, and no open child has sat under it for more than
   # HoldingMaxDays (setting, 30) days; otherwise WRK300 is satisfied by a drawer, not a plan.
@@ -4084,7 +4284,7 @@ function Rule_WRK297_HoldingFeaturesStaySmall {
 
 # ---- Stories (WRK347 to WRK385)
 
-function Rule_WRK347_AcceptanceCriteriaAreNotBuriedInTheDescription {
+function Rule_WRK347_AcceptanceCriteriaShouldNotBeBuriedInTheDescription {
   # No open Epic, Feature, Story or Bug has an Acceptance Criteria heading in its Description
   # (a line starting "Acceptance Criteria", AcHeadingPattern setting) while the Acceptance
   # Criteria field is empty: a migration habit that hides the criteria from WRK165 and WRK360.
@@ -4109,7 +4309,7 @@ function Rule_WRK347_AcceptanceCriteriaAreNotBuriedInTheDescription {
     -Singular "open item keeps its acceptance criteria in the Description" -Plural "open items keep their acceptance criteria in the Description" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK350_StoriesInAFutureSprintAreReady {
+function Rule_WRK350_StoriesInAFutureSprintShouldBeReady {
   # Every open Story planned into a sprint that has not started is in the ReadyState state
   # (setting, Ready); the current sprint is exempt so urgent work is not blocked by the
   # Definition of Ready. A process whose Story types have no such state passes with a note.
@@ -4131,7 +4331,7 @@ function Rule_WRK350_StoriesInAFutureSprintAreReady {
     -Singular "Story in a future sprint is not $ready" -Plural "Stories in a future sprint are not $ready" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK353_TheTopOfEachBacklogIsReady {
+function Rule_WRK353_TheTopOfEachBacklogShouldBeReady {
   # In each team backlog, the first ReadyDepth (setting, 10) Stories that have not started
   # (Proposed category) are in the ReadyState state, so Sprint Planning has something to pull:
   # the keep-your-top-ten check. Items already in progress rank above them and are skipped.
@@ -4167,7 +4367,7 @@ function Rule_WRK353_TheTopOfEachBacklogIsReady {
     -Singular "Story near the top of a backlog is not $ready" -Plural "Stories near the top of a backlog are not $ready" -Detail ($parts -join '; ')
 }
 
-function Rule_WRK365_SprintStoriesHaveChildTasks {
+function Rule_WRK365_SprintStoriesShouldHaveChildTasks {
   # Every open Story (and Bug when BugsAreRequirements) in the current sprint has at least one
   # child Task once the sprint has started; for teams that task out their work in Sprint
   # Planning. Off unless the team works that way.
@@ -4186,7 +4386,7 @@ function Rule_WRK365_SprintStoriesHaveChildTasks {
     -Singular "current-sprint Story has no Tasks" -Plural "current-sprint Stories have no Tasks" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK375_NoUmbrellaStories {
+function Rule_WRK375_StoriesShouldNotBeUmbrellas {
   # No open Story has more than StoryMaxTasks (setting, 10) child Tasks, more than
   # StoryMaxHours (setting, 40) Task hours (Original Estimate, else Remaining plus Completed
   # Work, over Tasks in any state but Removed), or Tasks assigned to people who share no
@@ -4229,7 +4429,7 @@ function Rule_WRK375_NoUmbrellaStories {
     -Singular "open Story is an umbrella for a Feature's worth of Tasks" -Plural "open Stories are umbrellas for a Feature's worth of Tasks" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK377_SizeIsNotDerivedFromTaskHours {
+function Rule_WRK377_SizeShouldNotBeDerivedFromTaskHours {
   # No Story, open or Done in the last CycleWindowDays (setting, 90), with an estimate
   # (EstimateField) and at least two Tasks that all carry hours has an estimate equal to its
   # Task hours (Original Estimate, else Remaining plus Completed Work), or to those hours
@@ -4269,7 +4469,7 @@ function Rule_WRK377_SizeIsNotDerivedFromTaskHours {
     -Singular "Story's size matches its Task hours" -Plural "Stories' sizes match their Task hours" -Detail "$(Format-Count $checked 'Story' 'Stories') checked"
 }
 
-function Rule_WRK380_AcceptanceCriteriaAreNotWidenedAfterWorkStarts {
+function Rule_WRK380_AcceptanceCriteriaShouldNotBeWidenedAfterWorkStarts {
   # No Story activated in the last CycleWindowDays (setting, 90) had its Acceptance Criteria
   # changed while in progress or later (In Progress, Resolved or Completed category); new scope
   # is a new Story. Criteria first written after the start, and changes in formatting only, are
@@ -4324,7 +4524,7 @@ function Rule_WRK380_AcceptanceCriteriaAreNotWidenedAfterWorkStarts {
     -Singular "Story had its acceptance criteria changed after work started" -Plural "Stories had their acceptance criteria changed after work started" -Detail "$($candidates.Count) histories read"
 }
 
-function Rule_WRK385_StoriesNeedingBusinessTestingRecordTheCommitmentBeforeReady {
+function Rule_WRK385_StoriesNeedingBusinessTestingShouldRecordTheCommitmentBeforeReady {
   # A Story in the ReadyState state or in progress that has a Requester (RequesterField
   # setting; empty means every Story) names the business tester and date in
   # BusinessTestingField (setting, Custom.Constraints say), matching BusinessTestingPattern
@@ -4461,7 +4661,7 @@ function ConvertTo-AnalyticsFieldName([string]$Name) {
 
 # ---- Bugs (WRK410)
 
-function Rule_WRK410_BugsCarryTheEscapedFlag {
+function Rule_WRK410_BugsShouldCarryTheEscapedFlag {
   # Every Bug carries a value in EscapedField (setting, a field reference name, default
   # Custom.Escaped): whether it escaped to production is how the escape rate is counted.
   # Checks open Bugs and Bugs closed in the last CycleWindowDays; a process without the field
@@ -4495,7 +4695,7 @@ function Rule_WRK410_BugsCarryTheEscapedFlag {
 
 # ---- Tasks (WRK525 to WRK565)
 
-function Rule_WRK525_TasksAreCreatedInRefinementNotAtSprintPlanning {
+function Rule_WRK525_TasksShouldBeCreatedInRefinementNotAtSprintPlanning {
   # For teams that task out in refinement, no Task under a Story in a sprint that started in
   # the last CycleWindowDays was created on the sprint's first day (Sprint Planning) or later.
   # TaskRefinementTeams (setting) names the teams; empty means every team. The inverse of
@@ -4546,7 +4746,7 @@ function Rule_WRK525_TasksAreCreatedInRefinementNotAtSprintPlanning {
     -Singular "Task was created at or after Sprint Planning" -Plural "Tasks were created at or after Sprint Planning"
 }
 
-function Rule_WRK535_DoneTasksCarryNoRemainingWork {
+function Rule_WRK535_DoneTasksShouldCarryNoRemainingWork {
   # A Task in a Done state (the Completed category) has Remaining Work of zero or empty: the
   # Scrum process does not clear it on close, and the sprint burndown never reaches zero
   # otherwise. Looks at Tasks completed in the last CycleWindowDays (setting, 90).
@@ -4563,7 +4763,7 @@ function Rule_WRK535_DoneTasksCarryNoRemainingWork {
     -Singular "Done Task carries Remaining Work" -Plural "Done Tasks carry Remaining Work" -Detail $detail
 }
 
-function Rule_WRK540_ToDoTasksAreNotPreAssigned {
+function Rule_WRK540_ToDoTasksShouldNotBePreAssigned {
   # Tasks still to do (the Proposed category: To Do on Scrum) carry no Assigned To; people
   # pull a Task when they start it. Teams that assign in refinement set PreAssignTasks (WRK357)
   # and this rule then passes with a note, since the two opinions contradict each other.
@@ -4580,7 +4780,7 @@ function Rule_WRK540_ToDoTasksAreNotPreAssigned {
     -Singular "To Do Task is already assigned" -Plural "To Do Tasks are already assigned"
 }
 
-function Rule_WRK555_PeopleMoveTheirOwnTasks {
+function Rule_WRK555_PeopleShouldMoveTheirOwnTasks {
   # In the current sprint, the share of Task state changes made by someone other than the
   # Task's assignee stays at or below TaskMoverMaxPercent (setting, 50) per team. Anyone may
   # move a Task, but a high share means one person keeps the board for everyone. Reads
@@ -4657,7 +4857,7 @@ function Rule_WRK555_PeopleMoveTheirOwnTasks {
     -Note ("{0} above {1}% of Tasks moved by others (worst {2}%)" -f (Format-Count $items.Count 'team is' 'teams are'), $max, $worst) -Items $items.ToArray()
 }
 
-function Rule_WRK565_NoOneHasMoreThanNTasksInProgress {
+function Rule_WRK565_NoOneShouldHaveMoreThanNTasksInProgress {
   # No person has more than PersonMaxWip (setting, 2) Tasks In Progress at once; a Task goes
   # In Progress only when its owner starts it, and nobody works on three things at a time.
   # The per-person form of WRK970. Unassigned Tasks In Progress are WRK810's business.
@@ -4686,7 +4886,7 @@ function Rule_WRK565_NoOneHasMoreThanNTasksInProgress {
 
 # ---- Ownership and identities (WRK811 to WRK817)
 
-function Rule_WRK811_AssignedToIsAPersonNotAGroup {
+function Rule_WRK811_AssignedToShouldBeAPersonNotAGroup {
   # No open item, and no test point, is assigned to a group or a shared (service) identity: a
   # group owns nothing. Assignees come from Analytics (WorkItems and TestPoints); each
   # distinct one is looked up once through the identities API (vssps, GET).
@@ -4719,7 +4919,7 @@ function Rule_WRK811_AssignedToIsAPersonNotAGroup {
     -Singular "item is assigned to a group or shared identity" -Plural "items are assigned to a group or shared identity" -Detail (Get-TypeCounts $items.ToArray())
 }
 
-function Rule_WRK812_AssignedToIsACurrentMemberOfTheOrganization {
+function Rule_WRK812_AssignedToShouldBeACurrentMemberOfTheOrganization {
   # No open item is assigned to an identity without an entitlement in the organization:
   # former staff are named in a text field, not kept as owners. Matches the Analytics
   # assignee's UserId (the identity's storage key) or email with Member Entitlement
@@ -4742,7 +4942,7 @@ function Rule_WRK812_AssignedToIsACurrentMemberOfTheOrganization {
     -Singular "open item is assigned to someone who is not a member" -Plural "open items are assigned to someone who is not a member" -Detail $detail
 }
 
-function Rule_WRK813_IdentityFieldsNameCurrentMembers {
+function Rule_WRK813_IdentityFieldsShouldNameCurrentMembers {
   # The identity fields in IdentityFields (setting; reference names such as Custom.Requestor,
   # Custom.FunctionalExpert, or their Analytics names) hold, on open items, identities with an
   # entitlement in the organization; the WRK812 check for fields other than Assigned To.
@@ -4784,7 +4984,7 @@ function Rule_WRK813_IdentityFieldsNameCurrentMembers {
     -Singular "identity field names someone who is not a member" -Plural "identity fields name someone who is not a member" -Detail $detail
 }
 
-function Rule_WRK817_EpicsAndFeaturesAreCreatedByProductOwnerAccounts {
+function Rule_WRK817_EpicsAndFeaturesShouldBeCreatedByProductOwnerAccounts {
   # Created By on every open Epic and Feature is one of the ProductOwners (setting; display
   # names or emails): portfolio items come from the business through the Product Owner, not
   # from the team. No setting, nothing checked.
@@ -4814,7 +5014,7 @@ function Rule_WRK817_EpicsAndFeaturesAreCreatedByProductOwnerAccounts {
 
 # ---- State flow and estimates (WRK830 to WRK857)
 
-function Rule_WRK830_NoReopenedItems {
+function Rule_WRK830_ItemsShouldNotBeReopened {
   # No item went from a Completed state back to an open one in the last CycleWindowDays
   # (setting, 90): reopening clears Completed Date and stretches Cycle Time; new work is a new
   # item. Reads WorkItemRevisions, first for items with a Completed revision superseded in the
@@ -4852,7 +5052,7 @@ function Rule_WRK830_NoReopenedItems {
     -Singular "item was reopened in the last $days days" -Plural "items were reopened in the last $days days" -Detail (Get-TypeCounts $items.ToArray())
 }
 
-function Rule_WRK840_NoItemsClosedStraightFromNew {
+function Rule_WRK840_ItemsShouldNotBeClosedStraightFromNew {
   # No item closed in the last CycleWindowDays (setting, 90) went to Completed straight from a
   # Proposed state (New, Ready, To Do) or was created closed: work that never went In
   # Progress bypassed the board and has no cycle time. Reads WorkItemRevisions of the items
@@ -4883,7 +5083,7 @@ function Rule_WRK840_NoItemsClosedStraightFromNew {
     -Singular "item was closed straight from New" -Plural "items were closed straight from New" -Detail (Get-TypeCounts $items.ToArray())
 }
 
-function Rule_WRK855_ClosedSprintStoriesKeepTheirEstimate {
+function Rule_WRK855_ClosedSprintStoriesShouldKeepTheirEstimate {
   # Every Story (and Bug when BugsAreRequirements is on) closed in the last CycleWindowDays
   # (setting, 90) while in a sprint carries an estimate (EstimateField): velocity is counted
   # from closed items, so a blank undercounts it. The closed-item half of WRK850.
@@ -4901,7 +5101,7 @@ function Rule_WRK855_ClosedSprintStoriesKeepTheirEstimate {
     -Singular "sprint item closed in the last $days days has no estimate" -Plural "sprint items closed in the last $days days have no estimate" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK857_EstimatesDoNotChangeAfterTheSprintStarts {
+function Rule_WRK857_EstimatesShouldNotChangeAfterTheSprintStarts {
   # The share of each sprint's Stories (and Bugs when BugsAreRequirements is on) whose
   # estimate (EstimateField) was changed while the sprint ran, from its first day (Sprint
   # Planning) on, stays at or below EstimateChangeMaxPercent (setting, 10). Re-sizing at
@@ -5175,7 +5375,7 @@ function Test-StakeholderEntitlement($Entitlement) {
 
 # ---- Testing (WRK605 to WRK680)
 
-function Rule_WRK605_SprintStoriesHaveATestPerAcceptanceCriterion {
+function Rule_WRK605_SprintStoriesShouldHaveATestPerAcceptanceCriterion {
   # Every current-sprint Story or Bug has at least as many Tested By links as it has acceptance
   # criteria (bullets, or lines when there are none): one test per criterion. Tightens WRK600;
   # with TestScopeField (setting) set, only items with a value in that field (a Requester) count.
@@ -5216,7 +5416,7 @@ function Rule_WRK605_SprintStoriesHaveATestPerAcceptanceCriterion {
     -Singular "sprint Story has fewer test cases than acceptance criteria" -Plural "sprint Stories have fewer test cases than acceptance criteria" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK610_ClosedStoriesHaveTestCasesWithAPassingOutcome {
+function Rule_WRK610_ClosedStoriesShouldHaveTestCasesWithAPassingOutcome {
   # No Story or Bug closed in the last TestWindowDays (setting, 30) has a linked test case
   # that was never run or whose latest result, across every plan, is not Passed: the report
   # of what shipped untested. Stories with no test case are WRK600's business.
@@ -5255,7 +5455,7 @@ function Rule_WRK610_ClosedStoriesHaveTestCasesWithAPassingOutcome {
     -Singular "Story closed in the last $days days has a test case not passing" -Plural "Stories closed in the last $days days have test cases not passing" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK615_PassedResultsComeFromRunningTheSteps {
+function Rule_WRK615_PassedResultsShouldComeFromRunningTheSteps {
   # No Passed result on a manual run in the last TestWindowDays (setting, 30) was recorded
   # without step results: the quick Pass button in the Execute tab marks the point without
   # opening the test. Reads the runs and their results with iterations.
@@ -5272,7 +5472,7 @@ function Rule_WRK615_PassedResultsComeFromRunningTheSteps {
     -Singular "Passed result in the last $days days has no step results" -Plural "Passed results in the last $days days have no step results"
 }
 
-function Rule_WRK620_TestCasesOnActiveStoriesHaveSteps {
+function Rule_WRK620_TestCasesOnActiveStoriesShouldHaveSteps {
   # A test case may start as a title, but once its Story or Bug is in progress it carries
   # steps, and at least one step says what should happen (an expected result). Shared Steps
   # references count as steps.
@@ -5310,7 +5510,7 @@ function Rule_WRK620_TestCasesOnActiveStoriesHaveSteps {
     -Singular "test case on an active Story lacks steps or expected results" -Plural "test cases on active Stories lack steps or expected results"
 }
 
-function Rule_WRK630_TestCasesAreAuthoredByTheAgreedAccounts {
+function Rule_WRK630_TestCasesShouldBeAuthoredByTheAgreedAccounts {
   # While test authoring is rolled out, every Test Case created in the last TestWindowDays
   # (setting, 30) was created by one of TestCaseAuthors (setting, names or emails; default the
   # ProductOwners) and nobody else. No setting, nothing checked.
@@ -5333,7 +5533,7 @@ function Rule_WRK630_TestCasesAreAuthoredByTheAgreedAccounts {
     -Singular "test case created in the last $days days is by someone else" -Plural "test cases created in the last $days days are by someone else"
 }
 
-function Rule_WRK640_TestCasesAreLinkedToAStoryOrBug {
+function Rule_WRK640_TestCasesShouldBeLinkedToAStoryOrBug {
   # Every open Test Case has a Tests link to a Story, Product Backlog Item or Bug; a case in a
   # static or per-tester suite has no link unless someone adds it, and without it there is
   # no trace from requirement to result.
@@ -5357,7 +5557,7 @@ function Rule_WRK640_TestCasesAreLinkedToAStoryOrBug {
     -Singular "open test case tests no Story or Bug" -Plural "open test cases test no Story or Bug"
 }
 
-function Rule_WRK645_TestArtifactsHaveNoParentOrChild {
+function Rule_WRK645_TestArtifactsShouldHaveNoParentOrChild {
   # No Test Case, Shared Steps, Shared Parameter, Test Plan or Test Suite has a parent or a
   # child: they join requirements through Tests and Tested By links, and a parent link puts
   # them on backlogs and into rollups. Removed items are left out.
@@ -5391,7 +5591,7 @@ function Rule_WRK645_TestArtifactsHaveNoParentOrChild {
     -Singular "test artifact has a parent or child" -Plural "test artifacts have a parent or child" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK650_TestPointsAreAssignedToANamedTester {
+function Rule_WRK650_TestPointsShouldBeAssignedToANamedTester {
   # In every active test plan (state Active; end date not passed too when TestPlanEndDateCounts
   # is true) each test point has a tester, and that tester is one person with Basic access
   # or better: a group is nobody, and a Stakeholder cannot run tests. Reads user entitlements.
@@ -5419,7 +5619,7 @@ function Rule_WRK650_TestPointsAreAssignedToANamedTester {
     -Singular "test point has no named tester with Basic access" -Plural "test points have no named tester with Basic access"
 }
 
-function Rule_WRK655_EachTesterSuiteHasOneTester {
+function Rule_WRK655_EachTesterSuiteShouldHaveOneTester {
   # Every static suite in an active plan that holds test points has them all assigned to one
   # person: one named tester per request. Requirement and query suites are left alone.
   param($Project)
@@ -5448,7 +5648,7 @@ function Rule_WRK655_EachTesterSuiteHasOneTester {
     -Singular "static suite has more than one tester" -Plural "static suites have more than one tester"
 }
 
-function Rule_WRK660_AssignedTestsAreRunPromptly {
+function Rule_WRK660_AssignedTestsShouldBeRunPromptly {
   # Every assigned test point in an active plan that is still waiting to run was assigned (or
   # reset) no more than TestRunDays (setting, 5) working days ago; the dated record that a
   # requester was asked to test and did not. The point's last change stands in for the
@@ -5475,7 +5675,7 @@ function Rule_WRK660_AssignedTestsAreRunPromptly {
     -Singular "assigned test point has waited more than $max working days" -Plural "assigned test points have waited more than $max working days"
 }
 
-function Rule_WRK670_FailedTestResultsHaveALinkedWorkItem {
+function Rule_WRK670_FailedTestResultsShouldHaveALinkedWorkItem {
   # Every Failed result on a manual run in the last TestWindowDays (setting, 30) has a Bug or
   # Story linked to it: testers record, someone else triages, and an untriaged failure is a
   # dropped ball.
@@ -5492,7 +5692,7 @@ function Rule_WRK670_FailedTestResultsHaveALinkedWorkItem {
     -Singular "failed result in the last $days days has no linked work item" -Plural "failed results in the last $days days have no linked work item"
 }
 
-function Rule_WRK672_FailedResultsCarryACommentOrAttachment {
+function Rule_WRK672_FailedResultsShouldCarryACommentOrAttachment {
   # Every Failed result on a manual run in the last TestWindowDays (setting, 30) has a comment
   # or an attachment, on the result, its iteration or a step, so whoever triages can
   # reproduce it. Attachments on the result are read only for results with no comment.
@@ -5519,7 +5719,7 @@ function Rule_WRK672_FailedResultsCarryACommentOrAttachment {
     -Singular "failed result in the last $days days has no comment or attachment" -Plural "failed results in the last $days days have no comment or attachment"
 }
 
-function Rule_WRK680_TestPlansAndSuitesFollowTheNamingPattern {
+function Rule_WRK680_TestPlansAndSuitesShouldFollowTheNamingPattern {
   # Active test plan names match TestPlanNamePattern and their static and query suite names
   # match TestSuiteNamePattern (settings, regular expressions) once the naming is agreed.
   # Requirement suites are named by Azure DevOps and the root suite after the plan, so both are
@@ -5663,7 +5863,7 @@ function Get-TeamBacklogLevels($Project) {
 
 # ---- Links: project boundary, parents, duplicates, dependencies (WRK707 to WRK713)
 
-function Rule_WRK707_ParentAndChildAreInTheSameProject {
+function Rule_WRK707_ParentAndChildShouldBeInTheSameProject {
   # No open item has a parent or a child in another project: a Story under a Feature in
   # another project is on neither project's backlog and breaks the rollups. In the HubSpoke
   # model every work item belongs in the hub, so a cross-project link means one end sits in a
@@ -5702,7 +5902,7 @@ function Rule_WRK707_ParentAndChildAreInTheSameProject {
     -Singular "parent or child link crosses into another project" -Plural "parent or child links cross into another project" -Detail $detail
 }
 
-function Rule_WRK710_NoItemHasMoreThanOneParent {
+function Rule_WRK710_NoItemShouldHaveMoreThanOneParent {
   # No open item has more than one parent link. Analytics' ParentWorkItemId shows only one, so
   # the parent links themselves are counted, from the Analytics WorkItemLinks entity.
   param($Project)
@@ -5729,7 +5929,7 @@ function Rule_WRK710_NoItemHasMoreThanOneParent {
     -Singular "open item has more than one parent" -Plural "open items have more than one parent" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK712_ItemsMarkedAsADuplicateAreClosed {
+function Rule_WRK712_ItemsMarkedAsADuplicateShouldBeClosed {
   # No open item carries a Duplicate Of link: once an item is known to duplicate another it is
   # Removed or Closed and the work continues on the original. Reads the Analytics
   # WorkItemLinks entity; the original's type and state come from REST.
@@ -5749,7 +5949,7 @@ function Rule_WRK712_ItemsMarkedAsADuplicateAreClosed {
     -Singular "open item is marked as a duplicate" -Plural "open items are marked as a duplicate" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK713_SuccessorsAreNotScheduledBeforeTheirPredecessors {
+function Rule_WRK713_SuccessorsShouldNotBeScheduledBeforeTheirPredecessors {
   # No open item with a Predecessor link sits in an iteration that finishes before its open
   # predecessor's iteration starts, and none is in progress while its predecessor is still in
   # the Proposed category (New): a dependency the plan contradicts is not one anyone manages.
@@ -5791,7 +5991,7 @@ function Rule_WRK713_SuccessorsAreNotScheduledBeforeTheirPredecessors {
 
 # ---- Placement: PIs, areas, iterations, sprint entry (WRK725 to WRK787)
 
-function Rule_WRK725_ChildrenAreScheduledWithinTheirParentsPi {
+function Rule_WRK725_ChildrenShouldBeScheduledWithinTheirParentsPi {
   # On a SAFe-shaped iteration tree (CFG155), an open Story, Bug or Task in a sprint sits in
   # the PI its open parent is planned in, or a later one; a Story in 26.1.3 under a Feature
   # planned for 26.2 means the Feature or the Story is in the wrong place. Parents at the root
@@ -5824,7 +6024,7 @@ function Rule_WRK725_ChildrenAreScheduledWithinTheirParentsPi {
     -Singular "sprint item sits in a PI before its parent's" -Plural "sprint items sit in a PI before their parent's" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK745_StoriesSitInALeafArea {
+function Rule_WRK745_StoriesShouldSitInALeafArea {
   # Where an area has sub-areas, open Stories sit in one of them rather than at the parent
   # level, so sub-group filters and boards see everything. The root area is WRK740's business.
   param($Project)
@@ -5844,7 +6044,7 @@ function Rule_WRK745_StoriesSitInALeafArea {
     -Singular "open Story sits in an area that has sub-areas" -Plural "open Stories sit in an area that has sub-areas" -Detail $detail
 }
 
-function Rule_WRK747_OpenItemsAreNotInAnArchiveArea {
+function Rule_WRK747_OpenItemsShouldNotBeInAnArchiveArea {
   # Nothing open sits in one of the ArchiveAreas (setting, comma-separated area paths, their
   # sub-areas included): legacy areas collapsed after a migration hold history only. No
   # setting, nothing checked.
@@ -5863,7 +6063,7 @@ function Rule_WRK747_OpenItemsAreNotInAnArchiveArea {
     -Singular "open item sits in an archive area" -Plural "open items sit in an archive area" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK750_NoWorkItemsInAreasWithoutATeam {
+function Rule_WRK750_AreasWithoutATeamShouldHoldNoWorkItems {
   # Every area that holds open work items is selected by a team, directly or through a parent
   # area with sub-areas included; otherwise that work is on no team's backlog or board.
   # Lists the areas, with how many open items each holds. CFG335 checks every area, empty or not.
@@ -5881,7 +6081,7 @@ function Rule_WRK750_NoWorkItemsInAreasWithoutATeam {
     -Singular "area with open work has no team" -Plural "areas with open work have no team" -Detail (($items | ForEach-Object { $_.Title }) -join ', ')
 }
 
-function Rule_WRK760_BacklogLevelsEnabledMatchTheAreaHierarchy {
+function Rule_WRK760_BacklogLevelsEnabledShouldMatchTheAreaHierarchy {
   # Each team's backlog levels match where its areas sit. A portfolio team (an area that is
   # the root or one of EpicAreas) shows Epics and Features; a team whose area has another
   # team's area below it (a program or group level) shows Features; every other team is a
@@ -5913,7 +6113,7 @@ function Rule_WRK760_BacklogLevelsEnabledMatchTheAreaHierarchy {
     -Singular "team's backlog levels do not match its area" -Plural "teams' backlog levels do not match their area" -Detail (($items | ForEach-Object { "$($_.Title): $($_.Problem)" }) -join '; ')
 }
 
-function Rule_WRK770_ItemsHaveBothAnAreaAndAnIteration {
+function Rule_WRK770_ItemsShouldHaveBothAnAreaAndAnIteration {
   # No open item is in an iteration below the root while its area is the root: it is planned
   # but on no team's board. Epics are left out, since they live at the root area (WRK140).
   # The reverse, a team area at the root iteration, is normal for backlog items, so it is
@@ -5935,7 +6135,7 @@ function Rule_WRK770_ItemsHaveBothAnAreaAndAnIteration {
     -Singular "open item has an iteration without an area, or the reverse" -Plural "open items have an iteration without an area, or the reverse" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK775_StartedAndFinishedStoriesAndBugsHaveAnIteration {
+function Rule_WRK775_StartedAndFinishedStoriesAndBugsShouldHaveAnIteration {
   # Every Story or Bug in the In Progress, Resolved or Completed state category has an
   # Iteration Path below the project root; work started or finished outside an iteration is
   # on no taskboard and missing from velocity. Completed items count when they closed in the
@@ -5952,7 +6152,7 @@ function Rule_WRK775_StartedAndFinishedStoriesAndBugsHaveAnIteration {
     -Singular "started or finished item has no iteration" -Plural "started or finished items have no iteration" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK780_ParentsWithEveryChildRemovedAreNotLeftOpen {
+function Rule_WRK780_ParentsWithEveryChildRemovedShouldNotBeLeftOpen {
   # An open Epic, Feature or Story whose children are all Removed has nothing left to deliver:
   # close or remove it, or give it new children. Parents with any child not Removed are
   # WRK120, WRK220 and WRK320's business.
@@ -5975,7 +6175,7 @@ function Rule_WRK780_ParentsWithEveryChildRemovedAreNotLeftOpen {
     -Singular "open parent has only Removed children" -Plural "open parents have only Removed children" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK787_ItemsJoinASprintOnlyAtSprintPlanning {
+function Rule_WRK787_ItemsShouldJoinASprintOnlyAtSprintPlanning {
   # No Story, Bug or Task was put in a sprint earlier than PlanningLeadDays (setting, 1) before
   # it starts: the sprint is planned at Sprint Planning, not filled ahead. Looks at sprints
   # that started in the last CycleWindowDays (setting, 90) or are still to start, and reads
@@ -6030,7 +6230,7 @@ function Rule_WRK787_ItemsJoinASprintOnlyAtSprintPlanning {
 
 # ---- Backlog order: Features and dependencies (WRK797 to WRK798)
 
-function Rule_WRK797_StoryOrderFollowsFeatureOrder {
+function Rule_WRK797_StoryOrderShouldFollowFeatureOrder {
   # No Story in the top StoryOrderDepth (setting, 10) of a team backlog has a parent Feature
   # below position FeatureOrderDepth (setting, 5) in Feature order: Features are ordered first
   # and drive the order of the Stories. Feature order is the Story team's Feature backlog
@@ -6075,7 +6275,7 @@ function Rule_WRK797_StoryOrderFollowsFeatureOrder {
     -Singular "top Story sits under a Feature ranked below $featureDepth" -Plural "top Stories sit under Features ranked below $featureDepth" -Detail (Get-TypeCounts $items.ToArray())
 }
 
-function Rule_WRK798_PredecessorsRankAboveTheirSuccessors {
+function Rule_WRK798_PredecessorsShouldRankAboveTheirSuccessors {
   # Where an open Epic, Feature or Story has a Successor link to an open item on the same
   # backlog level, the predecessor ranks higher in backlog order (Backlog Priority on Scrum,
   # Stack Rank on Agile and CMMI) than its successor. Pairs across levels or with a closed end
@@ -6205,7 +6405,7 @@ function Get-LastEndedSprints($Project) {
 
 # ---- State and fields (WRK870 to WRK895)
 
-function Rule_WRK870_EpicsAndFeaturesHaveBusinessValue {
+function Rule_WRK870_EpicsAndFeaturesShouldHaveBusinessValue {
   # Every open item of the ValueFieldTypes (setting, Epic and Feature) carries a value in each
   # of the ValueFields (setting; Analytics columns, BusinessValue by default, TimeCriticality
   # too where WSJF is used), so the portfolio can be ordered by value. Opposite of WRK185 and
@@ -6231,7 +6431,7 @@ function Rule_WRK870_EpicsAndFeaturesHaveBusinessValue {
     -Singular "open item has no $label" -Plural "open items have no $label" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK880_TypeOfWorkIsSet {
+function Rule_WRK880_TypeOfWorkShouldBeSet {
   # Every open Epic, Feature and Story carries a Type of Work (TypeOfWorkField setting, a
   # reference name; Custom.TypeOfWork by default), so the mix of work can be reported without
   # tags. A type without the field is skipped; WRK882 is the general form.
@@ -6253,7 +6453,7 @@ function Rule_WRK880_TypeOfWorkIsSet {
     -Singular "open item has no $label" -Plural "open items have no $label" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK882_RequiredFieldsAreSetByState {
+function Rule_WRK882_RequiredFieldsShouldBeSetByState {
   # Every field in RequiredFields (setting, an object of field reference name to the types it
   # applies to and the state from which it is required) is filled in on the open items of those
   # types, in that state or any later one in the type's workflow. A value that is just a string
@@ -6318,7 +6518,7 @@ function Rule_WRK882_RequiredFieldsAreSetByState {
     -Singular "open item lacks a required field" -Plural "open items lack a required field" -Detail ((Get-TypeCounts $items) + $extra)
 }
 
-function Rule_WRK885_PicklistFieldsHoldOnlyTheAgreedValues {
+function Rule_WRK885_PicklistFieldsShouldHoldOnlyTheAgreedValues {
   # Every open item holds, in each picklist field, nothing or one of the agreed values: those
   # in PicklistValues (setting, an object of field reference name to comma-separated values)
   # or, for the fields in PicklistFields (setting) not given there, the field's own picklist.
@@ -6362,7 +6562,7 @@ function Rule_WRK885_PicklistFieldsHoldOnlyTheAgreedValues {
     -Singular "open item holds a picklist value that is not agreed" -Plural "open items hold picklist values that are not agreed" -Detail ($byValue + $extra)
 }
 
-function Rule_WRK887_RetiredFieldsAreEmptyOnNewItems {
+function Rule_WRK887_RetiredFieldsShouldBeEmptyOnNewItems {
   # No item created on or after RetiredFieldsSince (setting, yyyy-MM-dd, the cutover date) has
   # anything in the RetiredFields (setting, reference names): the data that came over in the
   # migration stays, new data goes in the new fields. CFG248 checks the fields are read-only.
@@ -6395,7 +6595,7 @@ function Rule_WRK887_RetiredFieldsAreEmptyOnNewItems {
     -Singular "item created since $since has a value in a retired field" -Plural "items created since $since have a value in a retired field" -Detail $byField
 }
 
-function Rule_WRK889_RetiredFieldsAreNotChangedAfterTheCutover {
+function Rule_WRK889_RetiredFieldsShouldNotBeChangedAfterTheCutover {
   # No item, migrated or not and in any state, had a value in the RetiredFields (setting,
   # reference names) set, changed or cleared on or after RetiredFieldsSince (setting,
   # yyyy-MM-dd, the cutover date): the migrated data is history and stays as it came over.
@@ -6448,7 +6648,7 @@ function Rule_WRK889_RetiredFieldsAreNotChangedAfterTheCutover {
     -Singular "item had a retired field changed since $since" -Plural "items had a retired field changed since $since" -Detail $byField
 }
 
-function Rule_WRK890_TagsInUseAreOnTheApprovedList {
+function Rule_WRK890_TagsInUseShouldBeOnTheApprovedList {
   # Every tag on an open item is in ApprovedTags (setting, comma-separated; case is ignored):
   # a tag nobody agreed is a field nobody designed. Empty skips the check. Tags come from the
   # Analytics Tags navigation.
@@ -6472,7 +6672,7 @@ function Rule_WRK890_TagsInUseAreOnTheApprovedList {
     -Singular "open item carries a tag that is not approved" -Plural "open items carry tags that are not approved" -Detail $detail
 }
 
-function Rule_WRK892_NoTagsOnNewItems {
+function Rule_WRK892_NewItemsShouldCarryNoTags {
   # No item created on or after TagCutoverDate (setting, yyyy-MM-dd) carries a tag, apart from
   # those in ApprovedTags (setting): tags are not relied on, and anything that needs a report
   # becomes a field. Tightens WRK890. Empty date skips the check.
@@ -6498,7 +6698,7 @@ function Rule_WRK892_NoTagsOnNewItems {
     -Singular "item created since $since carries a tag" -Plural "items created since $since carry tags" -Detail $detail
 }
 
-function Rule_WRK893_TagsStayFewAndDistinct {
+function Rule_WRK893_TagsShouldStayFewAndDistinct {
   # The distinct tags on the project's items (any state but Removed) number no more than
   # TagMaxDistinct (setting, 25), and no two differ only by case, a plural s, a space, a hyphen
   # or an underscore: the measure of a migrated tag cloud being cleaned up. Lists each set of
@@ -6537,7 +6737,7 @@ function Rule_WRK893_TagsStayFewAndDistinct {
   Add-Result -Project $Project -Rule $code -Status $script:StatusWarning -Description (($parts -join '; ') + " (most used: $top).") -Note ($parts -join '; ') -Items $items.ToArray()
 }
 
-function Rule_WRK895_WorkIsDiscussedOnTheItem {
+function Rule_WRK895_WorkShouldBeDiscussedOnTheItem {
   # The share of the Stories (and Bugs when they are requirements) closed in the sprint that
   # ended last with at least one Discussion comment: conversations about the work go on the
   # work item, not in instant messages. Informational; a warning only when the share is below
@@ -6574,7 +6774,7 @@ function Rule_WRK895_WorkIsDiscussedOnTheItem {
 
 # ---- Flow and staleness (WRK902 to WRK925)
 
-function Rule_WRK902_TheBoardIsKeptCurrentDuringTheSprint {
+function Rule_WRK902_TheBoardShouldBeKeptCurrentDuringTheSprint {
   # For each sprint that ended in the last CycleWindowDays (setting, 90) and each team, the
   # share of the state changes on its Stories, Bugs and Tasks that landed in the sprint's last
   # BoardCatchupDays (setting, 2) stays at or below BoardCatchupMaxPercent (setting, 40): a
@@ -6647,7 +6847,7 @@ function Rule_WRK902_TheBoardIsKeptCurrentDuringTheSprint {
     -Note ("{0} caught the board up in the last {1} days" -f (Format-Count $items.Count 'sprint and team' 'sprints and teams'), $tail) -Items $items.ToArray()
 }
 
-function Rule_WRK910_NoUnrefinedNewItemsOlderThanAPi {
+function Rule_WRK910_NewItemsShouldNotGoUnrefinedForLongerThanAPi {
   # No open Feature, Story or Bug still sits in the first state (the Proposed category, short
   # of the ReadyState) more than a PI after it was created: if nobody refined it in a whole PI,
   # nobody needs it. The PI is PiLengthDays (setting), else the length of the PI iterations
@@ -6665,7 +6865,7 @@ function Rule_WRK910_NoUnrefinedNewItemsOlderThanAPi {
     -Singular "unrefined item is older than a PI ($($pi.Days) days)" -Plural "unrefined items are older than a PI ($($pi.Days) days)" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK915_TeamBacklogsDoNotHoldTooManyOpenItems {
+function Rule_WRK915_TeamBacklogsShouldNotHoldTooManyOpenItems {
   # Every team backlog holds no more than BacklogMaxItems (setting, 100) open Stories (and Bugs
   # when they are requirements), sprint items included: a backlog of 400 is a filing cabinet,
   # and nobody orders a filing cabinet. Teams whose backlog items level is off are left out.
@@ -6681,7 +6881,7 @@ function Rule_WRK915_TeamBacklogsDoNotHoldTooManyOpenItems {
     -Singular "team backlog holds more than $max open items" -Plural "team backlogs hold more than $max open items" -Detail ($sizes -join ', ')
 }
 
-function Rule_WRK920_NoDuplicateTitles {
+function Rule_WRK920_TitlesShouldNotBeDuplicated {
   # No two open items of the same type in the same area share a title (ignoring case, spacing
   # and trailing punctuation): one is a copy, and work tracked twice is counted twice. Tasks
   # are left out, since "Testing" under two Stories is two pieces of work.
@@ -6707,7 +6907,7 @@ function Rule_WRK920_NoDuplicateTitles {
     -Detail ("{0}; {1}" -f (Format-Count $groups.Count 'title' 'titles'), (Get-TypeCounts $items.ToArray()))
 }
 
-function Rule_WRK922_TitlesDoNotNameASprint {
+function Rule_WRK922_TitlesShouldNotNameASprint {
   # No open item's title names a sprint: one of the sprint names in the iteration tree, or a
   # match for SprintTitlePattern (setting; by default "Sprint" and a number, Sprint 148). A
   # title is not an iteration, and a sprint in the title is how pre-bucketing hides from WRK785.
@@ -6729,7 +6929,7 @@ function Rule_WRK922_TitlesDoNotNameASprint {
     -Singular "open item's title names a sprint" -Plural "open items' titles name a sprint" -Detail (Get-TypeCounts $items)
 }
 
-function Rule_WRK925_OpenItemsAreNotPastTheirTargetDate {
+function Rule_WRK925_OpenItemsShouldNotBePastTheirTargetDate {
   # No open item has a Target Date that has passed: Target Date is optional and kept for hard
   # deadlines (WRK923 sends the dates out of titles to it), so a passed one is either a missed
   # deadline or a stale date. Where the process has no Target Date, nothing is checked.
@@ -6917,7 +7117,7 @@ function Test-ImpedimentType($Project, [string]$Code) {
 
 # ---- Sprint discipline (WRK930 to WRK960)
 
-function Rule_WRK930_UnplannedWorkPerSprint {
+function Rule_WRK930_UnplannedWorkPerSprintShouldStayWithinTheLimit {
   # The share of each sprint's Stories (and Bugs when they are requirements) that came into
   # it after its first day stays at or below UnplannedMaxPercent (setting, 20). Looks at the
   # running sprint and those that ended in the last CycleWindowDays (setting, 90); reads the
@@ -6942,7 +7142,7 @@ function Rule_WRK930_UnplannedWorkPerSprint {
   Add-SprintShareResult -Project $Project -RuleCode $code -Parts $parts -Items $items -Worst $worst -Max $max -What "Unplanned work"
 }
 
-function Rule_WRK935_SprintsAreNotOverloaded {
+function Rule_WRK935_SprintsShouldNotBeOverloaded {
   # Each team's current sprint holds no more than SprintMaxItems (setting, 20) Stories (and
   # Bugs when they are requirements) from the team's areas; 69 items in a sprint is a backlog
   # with a date on it. Reads each team's current sprint and areas through REST, the items
@@ -6975,7 +7175,7 @@ function Rule_WRK935_SprintsAreNotOverloaded {
     -Singular "team's current sprint holds more than $max Stories" -Plural "teams' current sprints hold more than $max Stories" -Detail (($parts -join ', ') + $extra)
 }
 
-function Rule_WRK940_NothingRemovedFromASprintAfterItStarts {
+function Rule_WRK940_NothingShouldBeRemovedFromASprintAfterItStarts {
   # The share of each sprint's Stories (and Bugs when they are requirements) taken out of it
   # after its first day, moved to another iteration or Removed before it ended, stays at or
   # below SprintRemovedMaxPercent (setting, 10). Taking items out makes the plan match the
@@ -7006,7 +7206,7 @@ function Rule_WRK940_NothingRemovedFromASprintAfterItStarts {
   Add-SprintShareResult -Project $Project -RuleCode $code -Parts $parts -Items $items -Worst $worst -Max $max -What "Items taken out"
 }
 
-function Rule_WRK948_SplitStoriesLinkToTheOriginal {
+function Rule_WRK948_SplitStoriesShouldLinkToTheOriginal {
   # A Story created in the last CycleWindowDays (setting, 90) whose title carries a split
   # marker (SplitTitlePattern setting; by default "part 2" and up, a closing "(2)",
   # continued, split, remainder, carry over) has a Related link to the Story it came from,
@@ -7070,7 +7270,7 @@ function Rule_WRK948_SplitStoriesLinkToTheOriginal {
     -Singular "split Story has no Related link to its original" -Plural "split Stories have no Related link to their original" -Detail "$($candidates.Count) of the Stories created in the last $days days look like splits"
 }
 
-function Rule_WRK950_EverySprintHasASprintGoal {
+function Rule_WRK950_EverySprintShouldHaveASprintGoal {
   # Every team's current sprint has a goal in the Sprint Goal extension (keesschollaart's
   # sprint-goal), read through the extension data API: collection $settings, document
   # "sprintConfig." plus the first 15 characters of the iteration id and of the team id,
@@ -7105,7 +7305,7 @@ function Rule_WRK950_EverySprintHasASprintGoal {
     -Singular "team's current sprint has no Sprint Goal" -Plural "teams' current sprints have no Sprint Goal"
 }
 
-function Rule_WRK960_CapacityIsEnteredForTheCurrentAndNextSprint {
+function Rule_WRK960_CapacityShouldBeEnteredForTheCurrentAndNextSprint {
   # Every team with a current sprint has capacity entered (some member with capacity per
   # day above zero) for that sprint and for its next selected sprint, so the plan is made
   # against real availability before the sprint starts. REST only: team iterations and
@@ -7140,7 +7340,7 @@ function Rule_WRK960_CapacityIsEnteredForTheCurrentAndNextSprint {
 
 # ---- Board flow (WRK970, WRK985)
 
-function Rule_WRK970_BoardColumnsStayWithinTheirWipLimits {
+function Rule_WRK970_BoardColumnsShouldStayWithinTheirWipLimits {
   # No board column holds more items than its WIP limit: a limit the team sets and then
   # ignores is decoration. Limits come from each team's boards (REST); the items in each
   # column from the open items' board locations in Analytics. Columns without a limit are
@@ -7172,7 +7372,7 @@ function Rule_WRK970_BoardColumnsStayWithinTheirWipLimits {
     -Singular "board column is over its WIP limit" -Plural "board columns are over their WIP limit" -Detail (($items | ForEach-Object { "$($_.Title): $($_.Problem)" }) -join '; ')
 }
 
-function Rule_WRK985_ItemsDoNotAgeInOneBoardColumn {
+function Rule_WRK985_ItemsShouldNotAgeInOneBoardColumn {
   # No open Epic, Feature or Story (and Bug when they are requirements) has sat in the same
   # board column longer than ColumnMaxDays (setting, 21) on any team's board; column aging is
   # how a Kanban board shows blocked work. The first (incoming) column is left out, as are
@@ -7233,7 +7433,7 @@ function Rule_WRK985_ItemsDoNotAgeInOneBoardColumn {
 
 # ---- Impediments (WRK990, WRK992)
 
-function Rule_WRK990_ImpedimentsDoNotSitOpen {
+function Rule_WRK990_ImpedimentsShouldNotSitOpen {
   # No Impediment has been open longer than ImpedimentMaxDays (setting, 30), counted from
   # creation; an impediment the Scrum Master cannot remove in a month is a decision someone
   # is avoiding. The type-specific form of WRK900. Passes with a note when the process has
@@ -7252,7 +7452,7 @@ function Rule_WRK990_ImpedimentsDoNotSitOpen {
     -Singular "Impediment has been open for more than $days days" -Plural "Impediments have been open for more than $days days" -Detail "$($rows.Count) open"
 }
 
-function Rule_WRK992_ImpedimentsLinkToWhatTheyBlock {
+function Rule_WRK992_ImpedimentsShouldLinkToWhatTheyBlock {
   # Every open Impediment links (any link type) to an open Story, Feature or Epic (or Bug)
   # it blocks, and every Impediment closed in the last CycleWindowDays (setting, 90) has a
   # Resolution. An impediment with no link cannot be weighed against the work it stops, and
