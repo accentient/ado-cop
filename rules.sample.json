@@ -279,6 +279,7 @@
   "WRK882_RequiredFieldsAreSetByState": false,
   "WRK885_PicklistFieldsHoldOnlyTheAgreedValues": false,
   "WRK887_RetiredFieldsAreEmptyOnNewItems": false,
+  "WRK889_RetiredFieldsAreNotChangedAfterTheCutover": false,
   "WRK888_UnusedFieldsStayAtTheirDefaults": false,
   "WRK890_TagsInUseAreOnTheApprovedList": false,
   "WRK892_NoTagsOnNewItems": false,

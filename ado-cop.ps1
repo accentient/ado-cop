@@ -5760,7 +5760,8 @@ function Rule_WRK713_SuccessorsAreNotScheduledBeforeTheirPredecessors {
   $open = Get-OpenWorkItemMap $Project $script:HierarchyTypes
   $links = Get-WorkItemLinkRows -Project $Project -LinkTypes 'System.LinkTypes.Dependency-Reverse' -OpenSource -Select 'SourceWorkItemId,TargetWorkItemId'
   $checked = 0
-  $problems = [ordered]@{}
+  # A hashtable, not [ordered]: an [ordered] dictionary reads an int key as a position.
+  $problems = @{}
   foreach ($l in $links) {
     $s = $open[[int]$l.SourceWorkItemId]; $p = $open[[int]$l.TargetWorkItemId]
     if ($null -eq $s -or $null -eq $p) { continue }
@@ -5778,11 +5779,11 @@ function Rule_WRK713_SuccessorsAreNotScheduledBeforeTheirPredecessors {
     }
     if ($found.Count -gt 0) {
       $k = [int]$s.WorkItemId
-      if (-not $problems.Contains($k)) { $problems[$k] = New-Object System.Collections.Generic.List[string] }
+      if (-not $problems.ContainsKey($k)) { $problems[$k] = New-Object System.Collections.Generic.List[string] }
       foreach ($f in $found) { $problems[$k].Add($f) }
     }
   }
-  $items = @(foreach ($k in $problems.Keys) { New-WorkItemRow $Project $open[$k] ($problems[$k] -join '; ') })
+  $items = @(foreach ($k in ($problems.Keys | Sort-Object)) { New-WorkItemRow $Project $open[$k] ($problems[$k] -join '; ') })
   Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No successor is scheduled or started ahead of its predecessor ($checked open dependencies checked)" `
     -Singular "successor is scheduled or started ahead of its predecessor" -Plural "successors are scheduled or started ahead of their predecessors" -Detail (Get-TypeCounts $items)
 }
@@ -6392,6 +6393,59 @@ function Rule_WRK887_RetiredFieldsAreEmptyOnNewItems {
   $byField = (@($fieldCounts.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key): $($_.Value)" })) -join ', '
   Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No item created since $since has a value in a retired field ($($rows.Count) checked)" `
     -Singular "item created since $since has a value in a retired field" -Plural "items created since $since have a value in a retired field" -Detail $byField
+}
+
+function Rule_WRK889_RetiredFieldsAreNotChangedAfterTheCutover {
+  # No item, migrated or not and in any state, had a value in the RetiredFields (setting,
+  # reference names) set, changed or cleared on or after RetiredFieldsSince (setting,
+  # yyyy-MM-dd, the cutover date): the migrated data is history and stays as it came over.
+  # CFG248 makes the fields read-only on the form, which a bulk edit, Excel or the REST API
+  # can still get past; this reads what actually happened. Compares consecutive revisions
+  # from WorkItemRevisions, so only fields Analytics carries are checked (HTML fields are
+  # not); the first revision of an item created since the cutover is WRK887's business.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $retired = @(Get-SettingList 'RetiredFields' @())
+  $since = [string](Get-Setting 'RetiredFieldsSince' '')
+  if ($retired.Count -eq 0 -or -not $since) {
+    $missing = @(); if ($retired.Count -eq 0) { $missing += 'RetiredFields' }; if (-not $since) { $missing += 'RetiredFieldsSince' }
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No $($missing -join ' or ') setting; nothing checked." -Note "No $($missing -join ' or ') setting"
+    return
+  }
+  $day = [datetime]::ParseExact($since, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+  $columns = [ordered]@{}
+  foreach ($ref in $retired) { $columns[$ref] = ConvertTo-AnalyticsFieldName $ref }
+  # The revision current at the cutover (RevisedDate on or after it) is the baseline for the
+  # first change after it, so filter on RevisedDate rather than ChangedDate.
+  $revs = Get-AnalyticsEntity -Project $Project -Entity 'WorkItemRevisions' -Filter "RevisedDate ge $($day.ToString('yyyy-MM-dd'))T00:00:00Z" `
+    -Select ("WorkItemId,Revision,Title,WorkItemType,State,ChangedDate," + (@($columns.Values) -join ',')) -Expand "ChangedBy(`$select=UserName),Area(`$select=AreaPath)"
+  $histories = Get-RevisionHistories $revs
+  $fieldCounts = @{}
+  $problems = @{}
+  foreach ($k in $histories.Keys) {
+    $h = @($histories[$k])
+    for ($i = 1; $i -lt $h.Count; $i++) {
+      $r = $h[$i]; $prev = $h[$i - 1]
+      if ([int]$r.Revision -ne [int]$prev.Revision + 1) { continue }
+      $when = ConvertTo-UtcInstant $r.ChangedDate
+      if ($null -eq $when -or $when -lt $day) { continue }
+      foreach ($ref in $columns.Keys) {
+        $col = $columns[$ref]
+        $old = [string]$prev.$col; $new = [string]$r.$col
+        if ($old -ceq $new) { continue }
+        $fieldCounts[$ref] = 1 + [int]$fieldCounts[$ref]
+        $from = if ($old) { "'$old'" } else { 'empty' }
+        $to = if ($new) { "'$new'" } else { 'empty' }
+        $who = if ($r.ChangedBy -and $r.ChangedBy.UserName) { " by $($r.ChangedBy.UserName)" } else { '' }
+        if (-not $problems.ContainsKey($k)) { $problems[$k] = New-Object System.Collections.Generic.List[string] }
+        $problems[$k].Add("$ref $from to $to on $(Format-Day $r.ChangedDate)$who")
+      }
+    }
+  }
+  $items = @(foreach ($k in ($problems.Keys | Sort-Object)) { New-WorkItemRow $Project $histories[$k][-1] ($problems[$k] -join '; ') })
+  $byField = (@($fieldCounts.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key): $($_.Value)" })) -join ', '
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No retired field was changed since $since ($($histories.Count) items with revisions since then checked)" `
+    -Singular "item had a retired field changed since $since" -Plural "items had a retired field changed since $since" -Detail $byField
 }
 
 function Rule_WRK890_TagsInUseAreOnTheApprovedList {

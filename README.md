@@ -298,7 +298,7 @@
   | `RetiredTypes` | none | CFG230 | Comma-separated work item types being retired; types disabled in the process count without being listed |
   | `BugRetiredDate` | none | WRK420 | `yyyy-MM-dd` from which no Bug may be created. Empty skips the check |
   | `PicklistFields` | none | CFG247, WRK885 | Comma-separated field reference names that must be picklists without custom values |
-  | `RetiredFields` | none | CFG248, WRK887 | Comma-separated field reference names that must be read-only wherever they sit on a type |
+  | `RetiredFields` | none | CFG248, WRK887, WRK889 | Comma-separated field reference names that must be read-only wherever they sit on a type |
   | `BacklogOrderOwners`, `BacklogOrderWindowDays` | `ProductOwners`, `30` | WRK796 | Who may change backlog order, and how many days of revisions to read |
   | `UnusedFields`, `UnusedFieldsSince` | none | WRK888 | Comma-separated Analytics field names that should stay empty, or `Name=default` (`Priority=2`) to allow the default; with `UnusedFieldsSince` (`yyyy-MM-dd`) the check covers every item created since then instead of open items |
   | `MaxAgeDays` | `365` | WRK917 | Oldest an open item may be, counted from creation |
@@ -337,7 +337,7 @@
   | `TypeOfWorkField` | `Custom.TypeOfWork` | WRK880 | Reference name of the Type of Work field; types without it are skipped |
   | `RequiredFields` | none | WRK882 | An object of field reference name to `{ "Types": "Epic, Feature, Product Backlog Item", "FromState": "In Progress" }`: the field must be filled in on open items of those types in that state or any later one in the workflow. A plain string value lists the types and requires the field in every open state, `{ "Custom.Category": "Epic, Feature" }`. Empty skips the check |
   | `PicklistValues` | none | WRK885 | An object of field reference name to comma-separated agreed values, `{ "Custom.Category": "Operational, Project" }`. Fields in `PicklistFields` not named here are checked against their own picklist |
-  | `RetiredFieldsSince` | none | WRK887 | `yyyy-MM-dd` cutover date; items created since then must have nothing in the `RetiredFields`. Empty skips the check |
+  | `RetiredFieldsSince` | none | WRK887, WRK889 | `yyyy-MM-dd` cutover date; items created since then must have nothing in the `RetiredFields` (WRK887), and no item may have them changed since then (WRK889). Empty skips both checks |
   | `ApprovedTags` | none | WRK890, WRK892 | Comma-separated tags that may be used (case ignored). Empty skips WRK890; WRK892 then allows no tags at all |
   | `TagCutoverDate` | none | WRK892 | `yyyy-MM-dd` from which new items may carry only `ApprovedTags`. Empty skips the check |
   | `TagMaxDistinct` | `25` | WRK893 | Most distinct tags the project's items (any state but Removed) may carry |
