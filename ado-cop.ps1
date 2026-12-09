@@ -411,7 +411,8 @@ function Get-RuleTitle([string]$RuleName) {
   $sentence = $sentence -replace '\bepic', 'Epic' -replace '\bfeature', 'Feature' -replace '\bstor(y|ies)\b', 'Stor$1' `
     -replace '\bbug', 'Bug' -replace '\btask', 'Task' -replace '\binitiative', 'Initiative' `
     -replace '\buser (Stor)', 'User $1' -replace '\bproduct backlog item', 'Product Backlog Item' `
-    -replace '\bpi\b', 'PI' -replace '\bsafe\b', 'SAFe'
+    -replace '\bpi\b', 'PI' -replace '\bsafe\b', 'SAFe' -replace '\bwip\b', 'WIP' -replace '\bn\b', 'N' `
+    -replace '\bto do\b', 'To Do' -replace '\bpre assigned\b', 'pre-assigned'
   return "${code}: $sentence"
 }
 
@@ -490,6 +491,17 @@ function Invoke-AdoCop {
   $script:TeamBacklogCache = @{}
   $script:QueryPathCache   = @{}
   $script:BacklogLevelCache = @{}
+  $script:BoardLimitCache = @{}
+  $script:FieldDefinitionCache = @{}
+  $script:IdentityKindCache = @{}
+  $script:SprintMembershipCache = @{}
+  $script:TeamIterationCache = @{}
+  $script:TeamLevelCache = @{}
+  $script:TestPlanCache = @{}
+  $script:TestPointCache = @{}
+  $script:TestResultCache = @{}
+  $script:TestRunCache = @{}
+  $script:TestSuiteCache = @{}
   $script:Results      = New-Object System.Collections.Generic.List[object]
   $script:RuleTitles   = @{}
 
@@ -3684,6 +3696,3558 @@ function Rule_WRK949_NoSerialPhaseStories {
   }
   Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No numbered Story series across sprints ($($rows.Count) Stories checked)" `
     -Singular "Story belongs to a numbered series across sprints" -Plural "Stories belong to numbered series across sprints" -Detail "$(Format-Count $count 'series' 'series')"
+}
+
+
+#######################################################################################################################################################################
+#                                                       RULES added December 2026: the remaining work item rules                                                      #
+#######################################################################################################################################################################
+
+# ======== Epics, Features and Stories (WRK150 to WRK385)
+
+# ---- Shared helpers (agent A: WRK150 to WRK385)
+
+function Get-ChildrenByParent($Project) {
+  # Parent ID -> its children in the same project (any state but Removed), from the cached
+  # parent-child pairs. Children carry Area, State and StateCategory.
+  $pairs = Get-ParentChildPairs -Project $Project
+  $map = @{}
+  foreach ($c in $pairs.Children) {
+    $k = [int]$c.ParentWorkItemId
+    if (-not $map.ContainsKey($k)) { $map[$k] = New-Object System.Collections.Generic.List[object] }
+    $map[$k].Add($c)
+  }
+  return $map
+}
+
+function Get-DeliveryTeams($Project) {
+  # The team backlogs whose backlog items level is on: the teams that deliver Stories. A team
+  # with only portfolio backlogs (often one at the root that sees everything) is left out.
+  $all = Get-TeamBacklogs $Project   # assigned first: piped directly, the array arrives as one object
+  return ,@($all | Where-Object { $_.Requirements })
+}
+
+function Get-OwningTeam($Teams, [string]$Path) {
+  # The delivery team whose area selection matches the path most specifically, or $null.
+  # "IT\User Services\AV" belongs to the AV team, not to a team that selects IT\User Services
+  # with sub areas.
+  $best = $null; $bestLength = -1
+  foreach ($t in @($Teams)) {
+    foreach ($a in @($t.Areas)) {
+      $hit = ($Path -ieq $a.Path) -or ($a.Children -and $Path.StartsWith("$($a.Path)\", [System.StringComparison]::OrdinalIgnoreCase))
+      if ($hit -and $a.Path.Length -gt $bestLength) { $best = $t.Team; $bestLength = $a.Path.Length }
+    }
+  }
+  return $best
+}
+
+function Get-HoldingFeaturePattern { return [string](Get-Setting 'HoldingFeaturePattern' 'Unparented * work') }
+
+function Get-HoldingFeatures($Project) {
+  # Open Features whose title matches HoldingFeaturePattern (a wildcard, case-insensitive).
+  $pattern = Get-HoldingFeaturePattern
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter 'Feature') + (Get-OpenFilter)) `
+    -Select "WorkItemId,Title,WorkItemType,State,CreatedDate" -Expand "Area(`$select=AreaPath)"
+  return ,@($rows | Where-Object { [string]$_.Title -like $pattern })
+}
+
+function Get-TaskHours($Task) {
+  # A Task's size in hours: Original Estimate where set, else Remaining plus Completed Work.
+  if ($null -ne $Task.OriginalEstimate -and [double]$Task.OriginalEstimate -gt 0) { return [double]$Task.OriginalEstimate }
+  $h = 0.0
+  if ($null -ne $Task.RemainingWork) { $h += [double]$Task.RemainingWork }
+  if ($null -ne $Task.CompletedWork) { $h += [double]$Task.CompletedWork }
+  return $h
+}
+
+function Get-StoryTaskMap($Project) {
+  # Parent ID -> its child Tasks (any state but Removed) with hours and assignee names, for the
+  # Story sizing rules. Get-ChildTaskMap has no hours columns beyond Remaining Work.
+  $tasks = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter 'Task') + " and StateCategory ne 'Removed' and ParentWorkItemId ne null") `
+    -Select "WorkItemId,State,StateCategory,ParentWorkItemId,RemainingWork,CompletedWork,OriginalEstimate,AssignedToUserSK" `
+    -Expand "AssignedTo(`$select=UserName,UserEmail)"
+  $map = @{}
+  foreach ($t in $tasks) {
+    $k = [int]$t.ParentWorkItemId
+    if (-not $map.ContainsKey($k)) { $map[$k] = New-Object System.Collections.Generic.List[object] }
+    $map[$k].Add($t)
+  }
+  return $map
+}
+
+function Get-TeamMembershipMap($Project) {
+  # Lower-cased email and display name -> the delivery teams the person is a member of.
+  $teams = Get-DeliveryTeams $Project
+  $all = Get-AdoTeams $Project
+  $map = @{}
+  foreach ($t in $teams) {
+    $team = @($all | Where-Object { [string]$_.name -eq $t.Team })[0]
+    if (-not $team) { continue }
+    foreach ($m in (Get-AdoTeamMembers $Project $team)) {
+      foreach ($key in @([string]$m.identity.uniqueName, [string]$m.identity.displayName)) {
+        if (-not $key) { continue }
+        $key = $key.ToLowerInvariant()
+        if (-not $map.ContainsKey($key)) { $map[$key] = New-Object System.Collections.Generic.List[string] }
+        if (-not $map[$key].Contains($t.Team)) { $map[$key].Add($t.Team) }
+      }
+    }
+  }
+  return $map
+}
+
+function Test-StoryReadyStateExists($Project) {
+  # True when some Story type in the project has the ReadyState state, or when the states
+  # cannot be read; Scrum's Product Backlog Item has no Ready state out of the box.
+  $ready = Get-ReadyState
+  $seen = $false
+  foreach ($ty in $script:StoryTypes) {
+    $states = Get-ProjectTypeStates $Project $ty
+    if ($null -eq $states) { continue }
+    $seen = $true
+    if (@($states | Where-Object { [string]$_.name -ieq $ready }).Count -gt 0) { return $true }
+  }
+  return (-not $seen)
+}
+
+function Get-FiscalYear([datetime]$Date, [int]$StartMonth) {
+  # The fiscal year a date falls in, named by the calendar year it ends in: with a July start,
+  # 2026-12-08 is FY27. A January start makes the fiscal year the calendar year.
+  if ($StartMonth -gt 1 -and $Date.Month -ge $StartMonth) { return $Date.Year + 1 }
+  return $Date.Year
+}
+
+function Get-WorkItemUpdateList($Project, [int]$Id) {
+  # Every update (field diffs) of one work item through the REST updates API (GET), oldest
+  # first, 200 per page. HTML fields such as Acceptance Criteria are not in Analytics.
+  $out = New-Object System.Collections.Generic.List[object]
+  $skip = 0
+  while ($true) {
+    $page = Invoke-AdoGet -Uri ($script:CoreBase + "$($Project.id)/_apis/wit/workitems/$Id/updates?`$top=200&`$skip=$skip&api-version=$($script:ApiVersion)")
+    $rows = @($page.value)
+    foreach ($r in $rows) { if ($r) { $out.Add($r) } }
+    if ($rows.Count -lt 200) { break }
+    $skip += 200
+    if ($skip -gt 5000) { break }
+  }
+  return ,$out.ToArray()
+}
+
+function Get-ComparableText([string]$Html) {
+  # An HTML field's text reduced for comparison: lower case, punctuation and spacing ignored,
+  # so reformatting is not counted as a change.
+  $t = (Get-PlainText $Html).ToLowerInvariant()
+  return (($t -replace '[^\p{L}\p{N}]+', ' ') -replace '\s+', ' ').Trim()
+}
+
+function Get-UpdateField($Update, [string]$Ref) {
+  # The change to one field in a REST update, or $null when the update does not touch it.
+  if (-not $Update.fields) { return $null }
+  $p = $Update.fields.PSObject.Properties[$Ref]
+  if ($null -eq $p) { return $null }
+  return $p.Value
+}
+
+
+# ---- Epics (WRK150 to WRK170)
+
+function Rule_WRK150_ActiveEpicsHaveAtLeastOneChildFeature {
+  # An Epic in progress (In Progress or Resolved category) has at least one child Feature in
+  # any state but Removed; otherwise it is a folder or a large Story, not an Epic that has been
+  # broken down. Children come from the cached parent-child pairs (same project).
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $epics = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter 'Epic') + " and (StateCategory eq 'InProgress' or StateCategory eq 'Resolved')") `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $kids = Get-ChildrenByParent $Project
+  $items = @(foreach ($e in $epics) {
+    $children = if ($kids.ContainsKey([int]$e.WorkItemId)) { @($kids[[int]$e.WorkItemId].ToArray()) } else { @() }
+    if (@($children | Where-Object { $_.WorkItemType -eq 'Feature' }).Count -gt 0) { continue }
+    $byType = (@($children) | Group-Object WorkItemType | Sort-Object Name | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ', '
+    $other = if ($children.Count -gt 0) { " ($(Format-Count $children.Count 'other child' 'other children'): $byType)" } else { "" }
+    New-WorkItemRow $Project $e "$($e.State) with no child Feature$other"
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every active Epic has a child Feature ($($epics.Count) checked)" `
+    -Singular "active Epic has no child Feature" -Plural "active Epics have no child Feature"
+}
+
+function Rule_WRK170_NoOpenEpicsFromAPastFiscalYear {
+  # No open Epic's title names a past fiscal year: matching PastPeriodPattern (setting; by
+  # default FY24, FY 2024, FY'24) with a year before the current fiscal year, which starts in
+  # FiscalYearStartMonth (setting, 7 for July). A pattern without a named group "year" counts
+  # every match as past. A title naming several years is judged by the latest.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $pattern = [string](Get-Setting 'PastPeriodPattern' "(?i)\bFY\s*'?(?<year>\d{4}|\d{2})\b")
+  $startMonth = [int](Get-Setting 'FiscalYearStartMonth' 7)
+  $current = Get-FiscalYear ((Get-Date).ToUniversalTime()) $startMonth
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter 'Epic') + (Get-OpenFilter)) -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $items = @(foreach ($w in $rows) {
+    $matches_ = [regex]::Matches([string]$w.Title, $pattern)
+    if ($matches_.Count -eq 0) { continue }
+    $latest = $null
+    foreach ($m in $matches_) {
+      $g = $m.Groups['year']
+      if (-not $g.Success) { continue }
+      $y = [int]$g.Value
+      if ($g.Value.Length -le 2) { $y += 2000 }
+      if ($null -eq $latest -or $y -gt $latest) { $latest = $y }
+    }
+    if ($null -ne $latest -and $latest -ge $current) { continue }
+    $what = if ($null -ne $latest) { "FY$($latest % 100), before the current FY$($current % 100)" } else { "a past period" }
+    New-WorkItemRow $Project $w "$($w.State); the title names $what ($($matches_[0].Value))"
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No open Epic names a past fiscal year (current FY$($current % 100); $($rows.Count) checked)" `
+    -Singular "open Epic names a past fiscal year" -Plural "open Epics name a past fiscal year"
+}
+
+
+# ---- Features (WRK240 to WRK297)
+
+function Rule_WRK240_FeaturesHaveChildrenOnceStarted {
+  # A Feature that is in progress (In Progress or Resolved category), or that sits in a PI (a
+  # dated iteration longer than SprintMaxDays) that has started, has at least one child Story
+  # or Bug in any state but Removed; otherwise it was never broken down and is a large Story
+  # wearing a Feature's clothes.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $today = (Get-Date).ToUniversalTime().Date
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter 'Feature') + (Get-OpenFilter)) `
+    -Select "WorkItemId,Title,WorkItemType,State,StateCategory" -Expand "Area(`$select=AreaPath),Iteration(`$select=IterationPath,StartDate,EndDate)"
+  $kids = Get-ChildrenByParent $Project
+  $childTypes = $script:StoryTypes + @('Bug')
+  $started = 0
+  $items = @(foreach ($f in $rows) {
+    $why = $null
+    if ($f.StateCategory -in 'InProgress', 'Resolved') { $why = [string]$f.State }
+    elseif ($f.Iteration -and $f.Iteration.StartDate -and -not (Test-IsSprint $f.Iteration) -and (ConvertTo-IterationDay $f.Iteration.StartDate) -le $today) {
+      $why = "$($f.State) in $($f.Iteration.IterationPath), started $((ConvertTo-IterationDay $f.Iteration.StartDate).ToString('yyyy-MM-dd'))"
+    }
+    if (-not $why) { continue }
+    $started++
+    $children = if ($kids.ContainsKey([int]$f.WorkItemId)) { @($kids[[int]$f.WorkItemId].ToArray()) } else { @() }
+    if (@($children | Where-Object { $childTypes -contains [string]$_.WorkItemType }).Count -gt 0) { continue }
+    New-WorkItemRow $Project $f "$why with no child Story"
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every started Feature has a child Story ($started checked)" `
+    -Singular "started Feature has no child Story" -Plural "started Features have no child Story"
+}
+
+function Rule_WRK250_FeaturesThatSpanTeamAreasSitInTheRootArea {
+  # An open Feature whose children (any state but Removed) belong to more than one delivery
+  # team sits in the project's root area, or another area no single delivery team owns (a
+  # portfolio area above the teams), not in one team's area. Each item is placed with the
+  # delivery team whose area selection matches it most specifically; children in no team's
+  # area are left out. A Feature with one team's children may sit in that team's area.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $root = [string]$Project.name
+  $teams = Get-DeliveryTeams $Project
+  if ($teams.Count -lt 2) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "Fewer than two delivery teams; no Feature can span team areas." -Note "Fewer than two delivery teams"
+    return
+  }
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter 'Feature') + (Get-OpenFilter)) -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $kids = Get-ChildrenByParent $Project
+  $spanning = 0
+  $items = @(foreach ($f in $rows) {
+    if (-not $kids.ContainsKey([int]$f.WorkItemId)) { continue }
+    $byTeam = @{}
+    foreach ($c in $kids[[int]$f.WorkItemId]) {
+      $path = if ($c.Area) { [string]$c.Area.AreaPath } else { "" }
+      $team = Get-OwningTeam $teams $path
+      if ($team) { $byTeam[$team] = 1 + [int]$byTeam[$team] }
+    }
+    if ($byTeam.Count -lt 2) { continue }
+    $spanning++
+    $area = if ($f.Area) { [string]$f.Area.AreaPath } else { "" }
+    $owner = Get-OwningTeam $teams $area
+    if (-not $owner) { continue }
+    $split = ($byTeam.Keys | Sort-Object | ForEach-Object { "$($_): $($byTeam[$_])" }) -join ', '
+    New-WorkItemRow $Project $f "Children in $($byTeam.Count) team areas ($split), but the Feature is in $area, the $owner area; move it to $root"
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every Feature that spans team areas sits above the teams ($spanning spanning, $($rows.Count) checked)" `
+    -Singular "Feature spans team areas but sits in a team area" -Plural "Features span team areas but sit in a team area"
+}
+
+function Rule_WRK260_IntakeItemsGetADisposition {
+  # An open Feature created more than DispositionMaxDays (setting, 10) days ago has a value in
+  # DispositionField (setting, Custom.Disposition); without one the Business Response Time
+  # clock is still running. A process without the field passes with a note.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $field = [string](Get-Setting 'DispositionField' 'Custom.Disposition')
+  $days = [int](Get-Setting 'DispositionMaxDays' 10)
+  $have = @(Get-WorkItemTypeFieldNames $Project 'Feature')
+  if ($have.Count -gt 0 -and $have -notcontains $field) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "Feature has no $field field in this process; nothing checked." -Note "No $field field on Feature"
+    return
+  }
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter 'Feature') + (Get-OpenFilter) + " and CreatedDate lt $(Get-UtcCutoff $days)") `
+    -Select "WorkItemId,Title,WorkItemType,State,CreatedDate" -Expand "Area(`$select=AreaPath)"
+  $values = @{}
+  if ($rows.Count -gt 0) { $values = Get-WorkItemFields -Ids @($rows | ForEach-Object { [int]$_.WorkItemId }) -Fields @($field) }
+  $items = @(foreach ($w in $rows) {
+    $f = $values[[int]$w.WorkItemId]
+    $v = if ($f -and $null -ne $f.PSObject.Properties[$field]) { $f.$field } else { $null }
+    if ($null -ne $v -and -not [string]::IsNullOrWhiteSpace([string]$v)) { continue }
+    $age = [int]((Get-Date).ToUniversalTime() - (ConvertTo-UtcInstant $w.CreatedDate)).TotalDays
+    New-WorkItemRow $Project $w "Created $(Format-Day $w.CreatedDate), $age days ago; no $field"
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every open Feature older than $days days has a $field ($($rows.Count) checked)" `
+    -Singular "open Feature older than $days days has no $field" -Plural "open Features older than $days days have no $field"
+}
+
+function Rule_WRK296_EveryTeamAreaHasAHoldingFeature {
+  # Each delivery team (backlog items level on) owns exactly one open Feature whose title
+  # matches HoldingFeaturePattern (setting, wildcard, "Unparented * work"), so a Story with no
+  # natural parent still has one in the team's own area. A Feature belongs to the team whose
+  # area selection matches its area most specifically.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $pattern = Get-HoldingFeaturePattern
+  $teams = Get-DeliveryTeams $Project
+  if ($teams.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No team has a backlog items level; nothing checked." -Note "No delivery teams"
+    return
+  }
+  $holding = Get-HoldingFeatures $Project
+  $byTeam = @{}
+  foreach ($h in $holding) {
+    $team = Get-OwningTeam $teams ([string]$h.Area.AreaPath)
+    if (-not $team) { continue }
+    if (-not $byTeam.ContainsKey($team)) { $byTeam[$team] = New-Object System.Collections.Generic.List[object] }
+    $byTeam[$team].Add($h)
+  }
+  $items = @(foreach ($t in $teams) {
+    $mine = if ($byTeam.ContainsKey($t.Team)) { @($byTeam[$t.Team].ToArray()) } else { @() }
+    if ($mine.Count -eq 0) { New-NamedItem 'Team' $t.Team "No open Feature matching '$pattern' in the team's area" }
+    elseif ($mine.Count -gt 1) { New-NamedItem 'Team' $t.Team ("{0} holding Features ({1}); one is enough" -f $mine.Count, (($mine | ForEach-Object { $_.WorkItemId }) -join ', ')) }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every delivery team has one holding Feature matching '$pattern' ($($teams.Count) teams)" `
+    -Singular "team does not have exactly one holding Feature" -Plural "teams do not have exactly one holding Feature" -Detail (($items | ForEach-Object { $_.Title }) -join ', ')
+}
+
+function Rule_WRK297_HoldingFeaturesStaySmall {
+  # A holding Feature (title matching HoldingFeaturePattern) has no more than HoldingMaxItems
+  # (setting, 10) open children, and no open child has sat under it for more than
+  # HoldingMaxDays (setting, 30) days; otherwise WRK300 is satisfied by a drawer, not a plan.
+  # How long a child has been there is read from its revisions (ParentWorkItemId).
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $maxItems = [int](Get-Setting 'HoldingMaxItems' 10)
+  $maxDays = [int](Get-Setting 'HoldingMaxDays' 30)
+  $holding = Get-HoldingFeatures $Project
+  if ($holding.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No open Feature matches '$(Get-HoldingFeaturePattern)'; nothing checked." -Note "No holding Features"
+    return
+  }
+  $kids = Get-ChildrenByParent $Project
+  $open = @{}
+  foreach ($h in $holding) {
+    $open[[int]$h.WorkItemId] = if ($kids.ContainsKey([int]$h.WorkItemId)) { @($kids[[int]$h.WorkItemId] | Where-Object { $_.StateCategory -ne 'Completed' }) } else { @() }
+  }
+  $childIds = @($open.Values | ForEach-Object { $_ } | ForEach-Object { [int]$_.WorkItemId })
+  $revs = @{}
+  if ($childIds.Count -gt 0) {
+    foreach ($r in (Get-WorkItemRevisionRows -Project $Project -Ids $childIds -Select 'WorkItemId,Revision,ChangedDate,ParentWorkItemId')) {
+      $k = [int]$r.WorkItemId
+      if (-not $revs.ContainsKey($k)) { $revs[$k] = New-Object System.Collections.Generic.List[object] }
+      $revs[$k].Add($r)
+    }
+  }
+  $now = (Get-Date).ToUniversalTime()
+  $items = @(foreach ($h in $holding) {
+    $hid = [int]$h.WorkItemId
+    $children = @($open[$hid])
+    $problems = @()
+    if ($children.Count -gt $maxItems) { $problems += "$(Format-Count $children.Count 'open child' 'open children'), limit $maxItems" }
+    $old = @(foreach ($c in $children) {
+      $history = @($revs[[int]$c.WorkItemId] | Sort-Object { [int]$_.Revision } -Descending)
+      if ($history.Count -eq 0) { continue }
+      # Walk back while the parent is this Feature; the oldest revision in that run is when it arrived.
+      $since = $null
+      foreach ($r in $history) { if ($null -eq $r.ParentWorkItemId -or [int]$r.ParentWorkItemId -ne $hid) { break }; $since = $r.ChangedDate }
+      if ($null -eq $since) { continue }
+      $age = [int]($now - (ConvertTo-UtcInstant $since)).TotalDays
+      if ($age -gt $maxDays) { [pscustomobject]@{ Id = [int]$c.WorkItemId; Since = $since; Age = $age } }
+    })
+    if ($old.Count -gt 0) {
+      $oldest = @($old | Sort-Object Age -Descending)[0]
+      $problems += "$(Format-Count $old.Count 'child has' 'children have') sat here over $maxDays days (longest: $($oldest.Id) since $(Format-Day $oldest.Since))"
+    }
+    if ($problems.Count -gt 0) { New-WorkItemRow $Project $h ($problems -join '; ') }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every holding Feature has at most $maxItems open children, none older than $maxDays days ($($holding.Count) checked)" `
+    -Singular "holding Feature is a drawer" -Plural "holding Features are drawers"
+}
+
+
+# ---- Stories (WRK347 to WRK385)
+
+function Rule_WRK347_AcceptanceCriteriaAreNotBuriedInTheDescription {
+  # No open Epic, Feature, Story or Bug has an Acceptance Criteria heading in its Description
+  # (a line starting "Acceptance Criteria", AcHeadingPattern setting) while the Acceptance
+  # Criteria field is empty: a migration habit that hides the criteria from WRK165 and WRK360.
+  # Only types that have the field are checked. Text fields through the REST API.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $pattern = [string](Get-Setting 'AcHeadingPattern' '(?im)^\W*acceptance\s+criteria\b')
+  $acRef = 'Microsoft.VSTS.Common.AcceptanceCriteria'
+  $descRef = 'System.Description'
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter (@('Epic', 'Feature') + $script:StoryTypes + @('Bug'))) + (Get-OpenFilter)) `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $text = Get-TextFieldValues $Project $rows @($descRef, $acRef)
+  $checked = 0
+  $items = @(foreach ($w in $rows) {
+    if (-not (Test-TypeHasField $text ([string]$w.WorkItemType) $acRef)) { continue }
+    $checked++
+    if (Test-HasText (Get-FieldText $text $w $acRef)) { continue }
+    $plain = Get-PlainText (Get-FieldText $text $w $descRef)
+    if ($plain -match $pattern) { New-WorkItemRow $Project $w "Acceptance criteria written in the Description; the Acceptance Criteria field is empty" }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No open item keeps its acceptance criteria in the Description ($checked checked)" `
+    -Singular "open item keeps its acceptance criteria in the Description" -Plural "open items keep their acceptance criteria in the Description" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK350_StoriesInAFutureSprintAreReady {
+  # Every open Story planned into a sprint that has not started is in the ReadyState state
+  # (setting, Ready); the current sprint is exempt so urgent work is not blocked by the
+  # Definition of Ready. A process whose Story types have no such state passes with a note.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $ready = Get-ReadyState
+  if (-not $ready) { Add-NoReadyStateResult $Project $code; return }
+  if (-not (Test-StoryReadyStateExists $Project)) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No Story type has a $ready state; nothing checked." -Note "No $ready state on Stories"
+    return
+  }
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:StoryTypes) + (Get-OpenFilter)) `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath),Iteration(`$select=IterationPath,StartDate,EndDate)"
+  $future = @($rows | Where-Object { (Get-SprintPhase $_.Iteration) -eq 'future' })
+  $items = @($future | Where-Object { [string]$_.State -ine $ready } | ForEach-Object {
+    New-WorkItemRow $Project $_ ("{0} in {1}, which starts {2}" -f $_.State, $_.Iteration.IterationPath, (ConvertTo-IterationDay $_.Iteration.StartDate).ToString('yyyy-MM-dd'))
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every Story in a future sprint is $ready ($($future.Count) checked)" `
+    -Singular "Story in a future sprint is not $ready" -Plural "Stories in a future sprint are not $ready" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK353_TheTopOfEachBacklogIsReady {
+  # In each team backlog, the first ReadyDepth (setting, 10) Stories that have not started
+  # (Proposed category) are in the ReadyState state, so Sprint Planning has something to pull:
+  # the keep-your-top-ten check. Items already in progress rank above them and are skipped.
+  # Each item is reported once, for the first team backlog it shows on.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $ready = Get-ReadyState
+  if (-not $ready) { Add-NoReadyStateResult $Project $code; return }
+  if (-not (Test-StoryReadyStateExists $Project)) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No Story type has a $ready state; nothing checked." -Note "No $ready state on Stories"
+    return
+  }
+  $depth = [int](Get-Setting 'ReadyDepth' 10)
+  $seen = @{}
+  $parts = @()
+  $items = New-Object System.Collections.Generic.List[object]
+  $orders = Get-TeamBacklogOrders $Project
+  foreach ($o in $orders) {
+    $top = @($o.Items | Where-Object { $_.StateCategory -eq 'Proposed' } | Select-Object -First $depth)
+    $notReady = 0
+    $pos = 0
+    foreach ($w in $top) {
+      $pos++
+      if ([string]$w.State -ieq $ready) { continue }
+      $notReady++
+      if ($seen.ContainsKey([int]$w.WorkItemId)) { continue }
+      $seen[[int]$w.WorkItemId] = $true
+      $items.Add((New-WorkItemRow $Project $w ("{0} at position {1} of the top {2} not started on the {3} backlog" -f $w.State, $pos, $depth, $o.Team)))
+    }
+    $parts += "$($o.Team): $($top.Count - $notReady) of $($top.Count) $ready"
+  }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "The top $depth of every team backlog are $ready ($($orders.Count) backlogs)" `
+    -Singular "Story near the top of a backlog is not $ready" -Plural "Stories near the top of a backlog are not $ready" -Detail ($parts -join '; ')
+}
+
+function Rule_WRK365_SprintStoriesHaveChildTasks {
+  # Every open Story (and Bug when BugsAreRequirements) in the current sprint has at least one
+  # child Task once the sprint has started; for teams that task out their work in Sprint
+  # Planning. Off unless the team works that way.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter (Get-RequirementTypes)) + (Get-OpenFilter)) `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath),Iteration(`$select=IterationPath,StartDate,EndDate)"
+  $current = @($rows | Where-Object { (Get-SprintPhase $_.Iteration) -eq 'current' })
+  if ($current.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No open Stories in the current sprint; nothing checked." -Note "No open Stories in the current sprint"
+    return
+  }
+  $map = Get-ChildTaskMap $Project
+  $items = @($current | Where-Object { -not $map.ContainsKey([int]$_.WorkItemId) } | ForEach-Object { New-WorkItemRow $Project $_ "$($_.State) in $($_.Iteration.IterationPath) with no Tasks" })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every Story in the current sprint has a Task ($($current.Count) checked)" `
+    -Singular "current-sprint Story has no Tasks" -Plural "current-sprint Stories have no Tasks" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK375_NoUmbrellaStories {
+  # No open Story has more than StoryMaxTasks (setting, 10) child Tasks, more than
+  # StoryMaxHours (setting, 40) Task hours (Original Estimate, else Remaining plus Completed
+  # Work, over Tasks in any state but Removed), or Tasks assigned to people who share no
+  # delivery team: that is a Feature being worked as a Story. Assignees in no delivery team are
+  # left out of the team test.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $maxTasks = [int](Get-Setting 'StoryMaxTasks' 10)
+  $maxHours = [double](Get-Setting 'StoryMaxHours' 40)
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:StoryTypes) + (Get-OpenFilter)) -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $map = Get-StoryTaskMap $Project
+  $members = Get-TeamMembershipMap $Project
+  $checked = 0
+  $items = @(foreach ($w in $rows) {
+    if (-not $map.ContainsKey([int]$w.WorkItemId)) { continue }
+    $checked++
+    $tasks = @($map[[int]$w.WorkItemId].ToArray())
+    $problems = @()
+    if ($tasks.Count -gt $maxTasks) { $problems += "$($tasks.Count) Tasks, limit $maxTasks" }
+    $hours = 0.0
+    foreach ($t in $tasks) { $hours += Get-TaskHours $t }
+    if ($hours -gt $maxHours) { $problems += "$([math]::Round($hours, 1)) Task hours, limit $maxHours" }
+    # Each assignee's delivery teams; the Story is fine while some team holds them all.
+    $common = $null
+    $all = @{}
+    foreach ($t in $tasks) {
+      if (-not $t.AssignedToUserSK -or -not $t.AssignedTo) { continue }
+      $teamsOf = $null
+      foreach ($key in @([string]$t.AssignedTo.UserEmail, [string]$t.AssignedTo.UserName)) {
+        if ($key -and $members.ContainsKey($key.ToLowerInvariant())) { $teamsOf = @($members[$key.ToLowerInvariant()].ToArray()); break }
+      }
+      if (-not $teamsOf) { continue }
+      foreach ($n in $teamsOf) { $all[$n] = $true }
+      if ($null -eq $common) { $common = $teamsOf } else { $common = @($common | Where-Object { $teamsOf -contains $_ }) }
+    }
+    if ($null -ne $common -and $common.Count -eq 0) { $problems += "Tasks assigned across teams ($((@($all.Keys) | Sort-Object) -join ', '))" }
+    if ($problems.Count -gt 0) { New-WorkItemRow $Project $w ($problems -join '; ') }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No open Story is an umbrella ($checked with Tasks checked)" `
+    -Singular "open Story is an umbrella for a Feature's worth of Tasks" -Plural "open Stories are umbrellas for a Feature's worth of Tasks" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK377_SizeIsNotDerivedFromTaskHours {
+  # No Story, open or Done in the last CycleWindowDays (setting, 90), with an estimate
+  # (EstimateField) and at least two Tasks that all carry hours has an estimate equal to its
+  # Task hours (Original Estimate, else Remaining plus Completed Work), or to those hours
+  # divided by a day (HoursPerDay setting, comma-separated, 6,8): size tracks velocity, hours
+  # track capacity.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $field = [string](Get-Setting 'EstimateField' 'StoryPoints')
+  $days = [int](Get-Setting 'CycleWindowDays' 90)
+  $perDay = @(Get-SettingList 'HoursPerDay' @('6', '8') | ForEach-Object { [double]$_ } | Where-Object { $_ -gt 0 })
+  $rows = Get-AnalyticsWorkItems -Project $Project `
+    -Filter ((New-TypeFilter $script:StoryTypes) + " and $field gt 0 and (StateCategory eq 'Proposed' or StateCategory eq 'InProgress' or StateCategory eq 'Resolved' or (StateCategory eq 'Completed' and CompletedDate ge $(Get-UtcCutoff $days)))") `
+    -Select "WorkItemId,Title,WorkItemType,State,$field" -Expand "Area(`$select=AreaPath)"
+  $map = Get-StoryTaskMap $Project
+  $checked = 0
+  $items = @(foreach ($w in $rows) {
+    if (-not $map.ContainsKey([int]$w.WorkItemId)) { continue }
+    $tasks = @($map[[int]$w.WorkItemId].ToArray())
+    if ($tasks.Count -lt 2) { continue }
+    # A Task with no hours makes the sum meaningless (a Done Task with Remaining Work zeroed).
+    $each = @($tasks | ForEach-Object { Get-TaskHours $_ })
+    if (@($each | Where-Object { $_ -le 0 }).Count -gt 0) { continue }
+    $hours = 0.0
+    foreach ($h in $each) { $hours += $h }
+    $checked++
+    $size = [double]$w.$field
+    $why = $null
+    if ([math]::Abs($size - $hours) -lt 0.01) { $why = "equals its Task hours ($hours)" }
+    else {
+      foreach ($d in $perDay) {
+        if ([math]::Abs($size - $hours / $d) -lt 0.01) { $why = "equals its Task hours ($hours) over $d-hour days"; break }
+      }
+    }
+    if ($why) { New-WorkItemRow $Project $w "$field $size $why ($($tasks.Count) Tasks)" }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No Story's size matches its Task hours ($checked with an estimate and hours on every Task checked)" `
+    -Singular "Story's size matches its Task hours" -Plural "Stories' sizes match their Task hours" -Detail "$(Format-Count $checked 'Story' 'Stories') checked"
+}
+
+function Rule_WRK380_AcceptanceCriteriaAreNotWidenedAfterWorkStarts {
+  # No Story activated in the last CycleWindowDays (setting, 90) had its Acceptance Criteria
+  # changed while in progress or later (In Progress, Resolved or Completed category); new scope
+  # is a new Story. Criteria first written after the start, and changes in formatting only, are
+  # not counted. Reads each candidate's update history through the REST updates API (HTML
+  # fields are not in Analytics), one call per Story changed since it was activated.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = [int](Get-Setting 'CycleWindowDays' 90)
+  $ref = 'Microsoft.VSTS.Common.AcceptanceCriteria'
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:StoryTypes) + " and StateCategory ne 'Removed' and StateCategory ne 'Proposed' and ActivatedDate ge $(Get-UtcCutoff $days)") `
+    -Select "WorkItemId,Title,WorkItemType,State,ActivatedDate,ChangedDate" -Expand "Area(`$select=AreaPath)"
+  $candidates = @($rows | Where-Object { (ConvertTo-UtcInstant $_.ChangedDate) -gt (ConvertTo-UtcInstant $_.ActivatedDate).AddMinutes(1) })
+  $category = @{}
+  foreach ($ty in @($candidates | ForEach-Object { [string]$_.WorkItemType } | Select-Object -Unique)) {
+    $category[$ty] = @{}
+    foreach ($s in @(Get-ProjectTypeStates $Project $ty)) { if ($s) { $category[$ty][[string]$s.name] = [string]$s.category } }
+  }
+  $items = @(foreach ($w in $candidates) {
+    $cats = $category[[string]$w.WorkItemType]
+    $started = $false
+    $firstStart = $null
+    $changes = New-Object System.Collections.Generic.List[object]
+    foreach ($u in (Get-WorkItemUpdateList $Project ([int]$w.WorkItemId))) {
+      # The criteria are compared before the state in the same update, so criteria edited in
+      # the update that starts the work count as written before it.
+      $ac = Get-UpdateField $u $ref
+      if ($started -and $null -ne $ac) {
+        $old = Get-ComparableText ([string]$ac.oldValue)
+        $new = Get-ComparableText ([string]$ac.newValue)
+        if ($old -and $old -ne $new) {
+          $when = Get-UpdateField $u 'System.ChangedDate'
+          $date = if ($when) { $when.newValue } else { $u.revisedDate }
+          $changes.Add([pscustomobject]@{ Date = $date; By = [string]$u.revisedBy.displayName })
+        }
+      }
+      $st = Get-UpdateField $u 'System.State'
+      if ($null -ne $st -and $null -ne $st.newValue) {
+        $c = if ($cats -and $cats.ContainsKey([string]$st.newValue)) { $cats[[string]$st.newValue] } else { '' }
+        $started = $c -in 'InProgress', 'Resolved', 'Completed'
+        if ($started -and $null -eq $firstStart) {
+          $when = Get-UpdateField $u 'System.ChangedDate'
+          $firstStart = if ($when) { $when.newValue } else { $u.revisedDate }
+        }
+      }
+    }
+    if ($changes.Count -gt 0) {
+      $who = (@($changes | ForEach-Object { $_.By }) | Select-Object -Unique) -join ', '
+      New-WorkItemRow $Project $w ("Acceptance criteria changed {0} after work started on {1}, last on {2} by {3}" -f (Format-Count $changes.Count 'time'), (Format-Day $firstStart), (Format-Day $changes[$changes.Count - 1].Date), $who)
+    }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No Story activated in the last $days days had its acceptance criteria changed after the start ($($candidates.Count) histories read)" `
+    -Singular "Story had its acceptance criteria changed after work started" -Plural "Stories had their acceptance criteria changed after work started" -Detail "$($candidates.Count) histories read"
+}
+
+function Rule_WRK385_StoriesNeedingBusinessTestingRecordTheCommitmentBeforeReady {
+  # A Story in the ReadyState state or in progress that has a Requester (RequesterField
+  # setting; empty means every Story) names the business tester and date in
+  # BusinessTestingField (setting, Custom.Constraints say), matching BusinessTestingPattern
+  # (setting, regular expression) when set: no commitment, no pull. No BusinessTestingField,
+  # nothing checked; a field the process does not have passes with a note.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $field = [string](Get-Setting 'BusinessTestingField' '')
+  if (-not $field) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No BusinessTestingField setting; nothing checked." -Note "No BusinessTestingField setting"
+    return
+  }
+  $requester = [string](Get-Setting 'RequesterField' '')
+  $pattern = [string](Get-Setting 'BusinessTestingPattern' '')
+  $ready = Get-ReadyState
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:StoryTypes) + (Get-OpenFilter)) `
+    -Select "WorkItemId,Title,WorkItemType,State,StateCategory" -Expand "Area(`$select=AreaPath)"
+  $scope = @($rows | Where-Object { ($ready -and [string]$_.State -ieq $ready) -or $_.StateCategory -in 'InProgress', 'Resolved' })
+  $fields = @($field)
+  if ($requester) { $fields += $requester }
+  $text = Get-TextFieldValues $Project $scope $fields
+  $types = @($scope | ForEach-Object { [string]$_.WorkItemType } | Select-Object -Unique)
+  $missing = @($fields | Where-Object { $ref = $_; $types.Count -gt 0 -and @($types | Where-Object { Test-TypeHasField $text $_ $ref }).Count -eq 0 })
+  if ($missing.Count -gt 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "Stories have no $($missing -join ' or ') field in this process; nothing checked." -Note "No $($missing -join ' or ') field on Stories"
+    return
+  }
+  $checked = 0
+  $items = @(foreach ($w in $scope) {
+    if ($requester) {
+      $f = $text.Values[[int]$w.WorkItemId]
+      $r = if ($f -and $null -ne $f.PSObject.Properties[$requester]) { $f.$requester } else { $null }
+      if ($null -eq $r -or [string]::IsNullOrWhiteSpace([string]$r)) { continue }
+    }
+    $checked++
+    $plain = Get-PlainText (Get-FieldText $text $w $field)
+    if (-not $plain) { New-WorkItemRow $Project $w "$($w.State) with nothing in $field"; continue }
+    if ($pattern -and $plain -notmatch $pattern) { New-WorkItemRow $Project $w "$($w.State); $field does not name the tester and date ($pattern)" }
+  })
+  $who = if ($requester) { " with a $requester" } else { "" }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every Ready or active Story$who records the business testing commitment ($checked checked)" `
+    -Singular "Ready or active Story has no business testing commitment" -Plural "Ready or active Stories have no business testing commitment" -Detail (Get-TypeCounts $items)
+}
+
+
+# ======== Bugs, Tasks, ownership and state (WRK410 to WRK857)
+
+# ---- Shared helpers (agent B): identities, entitlements, teams by area, revision histories
+
+function Get-DaySK($Day) {
+  # A calendar day as the yyyyMMdd integer Analytics uses in its *DateSK columns, which are
+  # days in the organization's time zone.
+  return [int]$Day.ToString('yyyyMMdd')
+}
+
+function Get-RevisionHistories($Revisions) {
+  # Revisions grouped by work item ID, each list sorted by revision number.
+  $byItem = @{}
+  foreach ($r in @($Revisions)) {
+    $k = [int]$r.WorkItemId
+    if (-not $byItem.ContainsKey($k)) { $byItem[$k] = New-Object System.Collections.Generic.List[object] }
+    $byItem[$k].Add($r)
+  }
+  $out = @{}
+  foreach ($k in $byItem.Keys) { $out[$k] = @($byItem[$k] | Sort-Object { [int]$_.Revision }) }
+  return $out
+}
+
+function Get-IdentityKinds([string[]]$UserIds) {
+  # UserId (the Analytics User.UserId, the identity's storage key) -> whether the identity is a
+  # group or a shared/service identity, from the identities API on vssps (GET, 50 IDs per
+  # call). Cached per run. An ID the service does not return maps to $null.
+  if (-not $script:IdentityKindCache) { $script:IdentityKindCache = @{} }
+  $todo = @($UserIds | Where-Object { $_ -and -not $script:IdentityKindCache.ContainsKey([string]$_) } | Select-Object -Unique)
+  for ($i = 0; $i -lt $todo.Count; $i += 50) {
+    $batch = @($todo[$i..([Math]::Min($i + 49, $todo.Count - 1))])
+    foreach ($id in $batch) { $script:IdentityKindCache[[string]$id] = $null }
+    $r = Invoke-AdoGet -Uri ($script:GraphBase + "_apis/identities?identityIds=" + ($batch -join ',') + "&api-version=$($script:ApiVersion)")
+    foreach ($ident in @($r.value)) {
+      if (-not $ident) { continue }
+      $subject = [string]$ident.subjectDescriptor
+      $kind = ($subject -split '\.', 2)[0]
+      $isContainer = ($null -ne $ident.PSObject.Properties['isContainer'] -and [bool]$ident.isContainer)
+      $isGroup = $isContainer -or ($kind -in @('vssgp', 'aadgp'))
+      $isShared = $kind -in @('svc', 's2s', 'bnd')
+      $script:IdentityKindCache[[string]$ident.id] = [pscustomobject]@{ IsGroup = $isGroup; IsShared = $isShared; Kind = $kind }
+    }
+  }
+  $map = @{}
+  foreach ($id in @($UserIds | Where-Object { $_ })) { $map[[string]$id] = $script:IdentityKindCache[[string]$id] }
+  return $map
+}
+
+function Get-EntitledIdentitySet {
+  # The organization's members (Get-UserEntitlements) as a lookup of entitlement id, which is
+  # the identity's storage key and so the Analytics User.UserId, plus email and principal
+  # name in lower case for identities matched by name.
+  $set = @{}
+  foreach ($e in (Get-UserEntitlements)) {
+    if ($e.id) { $set[([string]$e.id).ToLowerInvariant()] = $true }
+    foreach ($n in @([string]$e.user.mailAddress, [string]$e.user.principalName)) { if ($n) { $set[$n.ToLowerInvariant()] = $true } }
+  }
+  return $set
+}
+
+function Test-IsEntitled($Set, [string]$UserId, [string]$Email) {
+  if ($UserId -and $Set.ContainsKey($UserId.ToLowerInvariant())) { return $true }
+  if ($Email -and $Set.ContainsKey($Email.ToLowerInvariant())) { return $true }
+  return $false
+}
+
+function Get-AreaTeamName($Teams, [string]$Path) {
+  # The team whose backlog shows this area, the most specific match winning when a parent
+  # team includes sub-areas; "(no team)" when none does. Teams come from Get-TeamBacklogs.
+  $best = $null; $bestLen = -1
+  foreach ($t in @($Teams)) {
+    foreach ($a in @($t.Areas)) {
+      $hit = ($Path -ieq $a.Path) -or ($a.Children -and $Path.StartsWith("$($a.Path)\", [System.StringComparison]::OrdinalIgnoreCase))
+      if ($hit -and $a.Path.Length -gt $bestLen) { $best = $t.Team; $bestLen = $a.Path.Length }
+    }
+  }
+  if ($best) { return $best }
+  return "(no team)"
+}
+
+function ConvertTo-AnalyticsFieldName([string]$Name) {
+  # A field reference name as its Analytics column: Custom.Requestor -> Custom_Requestor.
+  # Microsoft.VSTS and System fields lose their prefix (Microsoft.VSTS.Common.Severity -> Severity).
+  $n = $Name.Trim()
+  if ($n -match '^(System|Microsoft\.VSTS\.[A-Za-z]+)\.(.+)$') { return $Matches[2] }
+  return ($n -replace '\.', '_')
+}
+
+
+# ---- Bugs (WRK410)
+
+function Rule_WRK410_BugsCarryTheEscapedFlag {
+  # Every Bug carries a value in EscapedField (setting, a field reference name, default
+  # Custom.Escaped): whether it escaped to production is how the escape rate is counted.
+  # Checks open Bugs and Bugs closed in the last CycleWindowDays; a process without the field
+  # on its Bug type passes with a note. Values are read through the work items REST API.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $field = [string](Get-Setting 'EscapedField' 'Custom.Escaped')
+  $onBug = @(Get-WorkItemTypeFieldNames $Project 'Bug')
+  if ($onBug.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "The project has no Bug type; nothing checked." -Note "No Bug type"
+    return
+  }
+  if ($onBug -notcontains $field) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "The Bug type has no $field field; nothing checked." -Note "No $field field on Bug"
+    return
+  }
+  $days = [int](Get-Setting 'CycleWindowDays' 90)
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ("WorkItemType eq 'Bug' and (StateCategory ne 'Completed' or CompletedDate ge $(Get-UtcCutoff $days))") `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $values = @{}
+  if ($rows.Count -gt 0) { $values = Get-WorkItemFields -Ids @($rows | ForEach-Object { [int]$_.WorkItemId }) -Fields @($field) }
+  $items = @(foreach ($w in $rows) {
+    $f = $values[[int]$w.WorkItemId]
+    $v = if ($f -and $null -ne $f.PSObject.Properties[$field]) { $f.$field } else { $null }
+    if ($null -eq $v -or [string]::IsNullOrWhiteSpace([string]$v)) { New-WorkItemRow $Project $w "No $field value" }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every open or recently closed Bug carries $field ($($rows.Count) checked)" `
+    -Singular "Bug has no $field value" -Plural "Bugs have no $field value"
+}
+
+
+# ---- Tasks (WRK525 to WRK565)
+
+function Rule_WRK525_TasksAreCreatedInRefinementNotAtSprintPlanning {
+  # For teams that task out in refinement, no Task under a Story in a sprint that started in
+  # the last CycleWindowDays was created on the sprint's first day (Sprint Planning) or later.
+  # TaskRefinementTeams (setting) names the teams; empty means every team. The inverse of
+  # WRK520: turn on one or the other. Days are compared in the organization's time zone.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = [int](Get-Setting 'CycleWindowDays' 90)
+  $teamNames = @(Get-SettingList 'TaskRefinementTeams' @())
+  $teams = @()
+  if ($teamNames.Count -gt 0) {
+    $all = Get-TeamBacklogs $Project   # assign first: the helper returns the list as one object
+    $teams = @($all | Where-Object { Test-NameInList $teamNames @([string]$_.Team) })
+    if ($teams.Count -eq 0) {
+      Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "None of the TaskRefinementTeams ($($teamNames -join ', ')) is in this project; nothing checked." -Note "No TaskRefinementTeams in this project"
+      return
+    }
+  }
+  $today = (Get-Date).ToUniversalTime().Date
+  $parents = @{}
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter (Get-RequirementTypes)) + " and StateCategory ne 'Removed'") `
+    -Select "WorkItemId,WorkItemType,State" -Expand "Area(`$select=AreaPath),Iteration(`$select=IterationPath,StartDate,EndDate)"
+  foreach ($r in $rows) {
+    if (-not (Test-IsSprint $r.Iteration)) { continue }
+    $start = ConvertTo-IterationDay $r.Iteration.StartDate
+    if ($start -gt $today -or $start -lt $today.AddDays(-$days)) { continue }
+    if ($teams.Count -gt 0) {
+      $area = if ($r.Area) { [string]$r.Area.AreaPath } else { "" }
+      if (-not @($teams | Where-Object { Test-InTeamAreas $_.Areas $area }).Count) { continue }
+    }
+    $parents[[int]$r.WorkItemId] = [pscustomobject]@{ Row = $r; Start = $start; StartSK = (Get-DaySK $start) }
+  }
+  $tasks = Get-AnalyticsWorkItems -Project $Project -Filter ("WorkItemType eq 'Task' and StateCategory ne 'Removed' and ParentWorkItemId ne null") `
+    -Select "WorkItemId,Title,WorkItemType,State,ParentWorkItemId,CreatedDate,CreatedDateSK" -Expand "Area(`$select=AreaPath)"
+  $checked = 0
+  $items = @(foreach ($t in $tasks) {
+    $p = $parents[[int]$t.ParentWorkItemId]
+    if ($null -eq $p) { continue }
+    $checked++
+    if ([int]$t.CreatedDateSK -ge $p.StartSK) {
+      $when = if ([int]$t.CreatedDateSK -eq $p.StartSK) { "on the first day of" } else { "after the start of" }
+      $row = New-WorkItemRow $Project $t ("Created {0}, {1} {2}" -f (Format-Day $t.CreatedDate), $when, $p.Row.Iteration.IterationPath)
+      $row.ParentId = [int]$p.Row.WorkItemId; $row.ParentType = [string]$p.Row.WorkItemType
+      $row
+    }
+  })
+  $scope = if ($teams.Count -gt 0) { " in " + (($teams | ForEach-Object { $_.Team }) -join ', ') } else { "" }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every Task under a sprint Story was created before its sprint started$scope ($checked checked)" `
+    -Singular "Task was created at or after Sprint Planning" -Plural "Tasks were created at or after Sprint Planning"
+}
+
+function Rule_WRK535_DoneTasksCarryNoRemainingWork {
+  # A Task in a Done state (the Completed category) has Remaining Work of zero or empty: the
+  # Scrum process does not clear it on close, and the sprint burndown never reaches zero
+  # otherwise. Looks at Tasks completed in the last CycleWindowDays (setting, 90).
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = [int](Get-Setting 'CycleWindowDays' 90)
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ("WorkItemType eq 'Task' and StateCategory eq 'Completed' and CompletedDate ge $(Get-UtcCutoff $days) and RemainingWork gt 0") `
+    -Select "WorkItemId,Title,WorkItemType,State,RemainingWork,CompletedDate" -Expand "Area(`$select=AreaPath)"
+  $items = @($rows | ForEach-Object { New-WorkItemRow $Project $_ ("{0} on {1} with Remaining Work {2}" -f $_.State, (Format-Day $_.CompletedDate), $_.RemainingWork) })
+  $hours = 0.0
+  foreach ($r in $rows) { $hours += [double]$r.RemainingWork }
+  $detail = if ($items.Count -gt 0) { "$([math]::Round($hours, 1)) hours left on the burndown, closed in the last $days days" } else { "" }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No Task closed in the last $days days carries Remaining Work" `
+    -Singular "Done Task carries Remaining Work" -Plural "Done Tasks carry Remaining Work" -Detail $detail
+}
+
+function Rule_WRK540_ToDoTasksAreNotPreAssigned {
+  # Tasks still to do (the Proposed category: To Do on Scrum) carry no Assigned To; people
+  # pull a Task when they start it. Teams that assign in refinement set PreAssignTasks (WRK357)
+  # and this rule then passes with a note, since the two opinions contradict each other.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  if ([bool](Get-Setting 'PreAssignTasks' $false)) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "PreAssignTasks is on, so Tasks are assigned in refinement; nothing checked." -Note "PreAssignTasks is on; nothing checked"
+    return
+  }
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ("WorkItemType eq 'Task' and StateCategory eq 'Proposed' and AssignedToUserSK ne null") `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath),AssignedTo(`$select=UserName)"
+  $items = @($rows | ForEach-Object { New-WorkItemRow $Project $_ "$($_.State) and assigned to $($_.AssignedTo.UserName)" })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No To Do Task is assigned" `
+    -Singular "To Do Task is already assigned" -Plural "To Do Tasks are already assigned"
+}
+
+function Rule_WRK555_PeopleMoveTheirOwnTasks {
+  # In the current sprint, the share of Task state changes made by someone other than the
+  # Task's assignee stays at or below TaskMoverMaxPercent (setting, 50) per team. Anyone may
+  # move a Task, but a high share means one person keeps the board for everyone. Reads
+  # WorkItemRevisions; changes on unassigned Tasks are left out, and a team needs at least
+  # five changes to be judged. Teams come from the area of the Task.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $max = [double](Get-Setting 'TaskMoverMaxPercent' 50)
+  $minChanges = 5
+  $today = (Get-Date).ToUniversalTime().Date
+  $current = @(Get-SprintCalendar $Project | Where-Object { $_.Start -le $today -and $_.End -ge $today })
+  if ($current.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No sprint is running today; nothing checked." -Note "No current sprint"
+    return
+  }
+  $sprints = @{}
+  foreach ($s in $current) { $sprints[$s.Path.ToLowerInvariant()] = $s }
+  $from = ($current | Sort-Object Start | Select-Object -First 1).Start
+  # RevisedDate ge the sprint start also returns the revision before the first change, the
+  # baseline each change in the sprint is compared with.
+  $revs = Get-AnalyticsEntity -Project $Project -Entity 'WorkItemRevisions' -Filter ("WorkItemType eq 'Task' and RevisedDate ge $($from.AddDays(-1).ToString('yyyy-MM-dd'))T00:00:00Z") `
+    -Select 'WorkItemId,Revision,State,ChangedDateSK,AssignedToUserSK,ChangedByUserSK' -Expand "Iteration(`$select=IterationPath),Area(`$select=AreaPath),ChangedBy(`$select=UserName)"
+  $histories = Get-RevisionHistories $revs
+  $teams = Get-TeamBacklogs $Project
+  $stats = @{}
+  foreach ($k in $histories.Keys) {
+    $h = $histories[$k]
+    for ($i = 1; $i -lt $h.Count; $i++) {
+      $prev = $h[$i - 1]; $r = $h[$i]
+      if ([int]$r.Revision -ne [int]$prev.Revision + 1) { continue }
+      if ([string]$r.State -eq [string]$prev.State) { continue }
+      if (-not $r.AssignedToUserSK) { continue }
+      $path = if ($r.Iteration) { ([string]$r.Iteration.IterationPath).ToLowerInvariant() } else { "" }
+      if (-not $sprints.ContainsKey($path)) { continue }
+      $s = $sprints[$path]
+      $sk = [int]$r.ChangedDateSK
+      if ($sk -lt (Get-DaySK $s.Start) -or $sk -gt (Get-DaySK $s.End)) { continue }
+      $team = Get-AreaTeamName $teams $(if ($r.Area) { [string]$r.Area.AreaPath } else { "" })
+      if (-not $stats.ContainsKey($team)) { $stats[$team] = [pscustomobject]@{ Total = 0; Others = 0; Movers = @{} } }
+      $st = $stats[$team]
+      $st.Total++
+      if ([string]$r.ChangedByUserSK -ne [string]$r.AssignedToUserSK) {
+        $st.Others++
+        $who = [string]$r.ChangedBy.UserName
+        if ($st.Movers.ContainsKey($who)) { $st.Movers[$who]++ } else { $st.Movers[$who] = 1 }
+      }
+    }
+  }
+  $sprintNames = ($current | ForEach-Object { $_.Name }) -join ', '
+  if ($stats.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No Task state changes on assigned Tasks in $sprintNames yet; nothing checked." -Note "No Task state changes in $sprintNames"
+    return
+  }
+  $parts = @()
+  $items = New-Object System.Collections.Generic.List[object]
+  $worst = 0.0
+  foreach ($team in ($stats.Keys | Sort-Object)) {
+    $st = $stats[$team]
+    $share = [math]::Round(100.0 * $st.Others / $st.Total)
+    $parts += "${team}: $($st.Others) of $($st.Total) ($share%)"
+    if ($st.Total -lt $minChanges) { continue }
+    if ($share -gt $worst) { $worst = $share }
+    if ($share -gt $max) {
+      $top = $st.Movers.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
+      $items.Add((New-NamedItem 'Team' $team ("{0} of {1} Task state changes ({2}%) by someone other than the assignee; most by {3} ({4})" -f $st.Others, $st.Total, $share, $top.Key, $top.Value)))
+    }
+  }
+  $summary = $parts -join '; '
+  if ($items.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "Task state changes by someone other than the assignee in $sprintNames within $max% per team: $summary." -Note "Others move at most $max% of a team's Tasks ($summary)"
+    return
+  }
+  Add-Result -Project $Project -Rule $code -Status $script:StatusWarning -Description "Task state changes by someone other than the assignee in $sprintNames above $max% for $(Format-Count $items.Count 'team'): $summary." `
+    -Note ("{0} above {1}% of Tasks moved by others (worst {2}%)" -f (Format-Count $items.Count 'team is' 'teams are'), $max, $worst) -Items $items.ToArray()
+}
+
+function Rule_WRK565_NoOneHasMoreThanNTasksInProgress {
+  # No person has more than PersonMaxWip (setting, 2) Tasks In Progress at once; a Task goes
+  # In Progress only when its owner starts it, and nobody works on three things at a time.
+  # The per-person form of WRK970. Unassigned Tasks In Progress are WRK810's business.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $max = [int](Get-Setting 'PersonMaxWip' 2)
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ("WorkItemType eq 'Task' and StateCategory eq 'InProgress' and AssignedToUserSK ne null") `
+    -Select "WorkItemId,Title,WorkItemType,State,AssignedToUserSK" -Expand "Area(`$select=AreaPath),AssignedTo(`$select=UserName)"
+  $over = @($rows | Group-Object { [string]$_.AssignedToUserSK } | Where-Object { $_.Count -gt $max })
+  $items = New-Object System.Collections.Generic.List[object]
+  foreach ($g in ($over | Sort-Object Count -Descending)) {
+    $who = [string]$g.Group[0].AssignedTo.UserName
+    foreach ($w in ($g.Group | Sort-Object { [int]$_.WorkItemId })) { $items.Add((New-WorkItemRow $Project $w "One of $($g.Count) Tasks In Progress for $who, limit $max")) }
+  }
+  $people = @($rows | ForEach-Object { [string]$_.AssignedToUserSK } | Select-Object -Unique).Count
+  if ($over.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "Nobody has more than $max Tasks In Progress ($($rows.Count) Tasks, $(Format-Count $people 'person' 'people'))." -Note "Nobody has more than $max Tasks In Progress"
+    return
+  }
+  $counts = ($over | Sort-Object Count -Descending | ForEach-Object { $_.Count }) -join ', '
+  Add-Result -Project $Project -Rule $code -Status $script:StatusWarning `
+    -Description ("{0} more than {1} Tasks In Progress ({2} Tasks each), {3} Tasks in all." -f (Format-Count $over.Count 'person has' 'people have'), $max, $counts, $items.Count) `
+    -Note ("{0} more than {1} Tasks In Progress" -f (Format-Count $over.Count 'person has' 'people have'), $max) -Items $items.ToArray()
+}
+
+
+# ---- Ownership and identities (WRK811 to WRK817)
+
+function Rule_WRK811_AssignedToIsAPersonNotAGroup {
+  # No open item, and no test point, is assigned to a group or a shared (service) identity: a
+  # group owns nothing. Assignees come from Analytics (WorkItems and TestPoints); each
+  # distinct one is looked up once through the identities API (vssps, GET).
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + (Get-OpenFilter) + " and AssignedToUserSK ne null") `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath),AssignedTo(`$select=UserId,UserName)"
+  $points = @()
+  try {
+    $points = Get-AnalyticsEntity -Project $Project -Entity 'TestPoints' -Filter "TesterUserSK ne null" -Select 'TestPointId,TestPlanId,TestSuiteId,TestCaseId' -Expand "Tester(`$select=UserId,UserName)"
+  } catch {
+    if ($_.Exception.Message -notmatch 'HTTP (400|401|403)') { throw }
+  }
+  $ids = @(@($rows | ForEach-Object { [string]$_.AssignedTo.UserId }) + @($points | ForEach-Object { [string]$_.Tester.UserId }) | Where-Object { $_ } | Select-Object -Unique)
+  $kinds = Get-IdentityKinds $ids
+  $what = { param($k) if ($k.IsGroup) { 'a group' } else { 'a shared identity' } }
+  $items = New-Object System.Collections.Generic.List[object]
+  foreach ($w in $rows) {
+    $k = $kinds[[string]$w.AssignedTo.UserId]
+    if ($k -and ($k.IsGroup -or $k.IsShared)) { $items.Add((New-WorkItemRow $Project $w "Assigned to $(& $what $k), $($w.AssignedTo.UserName)")) }
+  }
+  foreach ($p in $points) {
+    $k = $kinds[[string]$p.Tester.UserId]
+    if ($k -and ($k.IsGroup -or $k.IsShared)) {
+      $url = $script:CoreBase + [uri]::EscapeDataString($Project.name) + "/_testPlans/execute?planId=$($p.TestPlanId)&suiteId=$($p.TestSuiteId)"
+      $items.Add((New-NamedItem 'Test Point' "Test case $($p.TestCaseId) in plan $($p.TestPlanId)" "Tester is $(& $what $k), $($p.Tester.UserName)" $url ([int]$p.TestPointId)))
+    }
+  }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every open item and test point is assigned to a person ($($rows.Count) items, $(Format-Count @($points).Count 'test point') checked)" `
+    -Singular "item is assigned to a group or shared identity" -Plural "items are assigned to a group or shared identity" -Detail (Get-TypeCounts $items.ToArray())
+}
+
+function Rule_WRK812_AssignedToIsACurrentMemberOfTheOrganization {
+  # No open item is assigned to an identity without an entitlement in the organization:
+  # former staff are named in a text field, not kept as owners. Matches the Analytics
+  # assignee's UserId (the identity's storage key) or email with Member Entitlement
+  # Management (needs that Read scope). Groups are WRK811's business and are left out.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $set = Get-EntitledIdentitySet
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + (Get-OpenFilter) + " and AssignedToUserSK ne null") `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath),AssignedTo(`$select=UserId,UserName,UserEmail)"
+  $outside = @($rows | Where-Object { -not (Test-IsEntitled $set ([string]$_.AssignedTo.UserId) ([string]$_.AssignedTo.UserEmail)) })
+  $kinds = Get-IdentityKinds @($outside | ForEach-Object { [string]$_.AssignedTo.UserId } | Select-Object -Unique)
+  $items = @(foreach ($w in $outside) {
+    $k = $kinds[[string]$w.AssignedTo.UserId]
+    if ($k -and ($k.IsGroup -or $k.IsShared)) { continue }
+    New-WorkItemRow $Project $w "Assigned to $($w.AssignedTo.UserName), who has no access to the organization"
+  })
+  $people = @($items | ForEach-Object { $_.Problem } | Select-Object -Unique).Count
+  $detail = if ($items.Count -gt 0) { "$(Format-Count $people 'former member' 'former members'); $(Get-TypeCounts $items)" } else { "" }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every open item is assigned to a current member ($($rows.Count) assigned items checked)" `
+    -Singular "open item is assigned to someone who is not a member" -Plural "open items are assigned to someone who is not a member" -Detail $detail
+}
+
+function Rule_WRK813_IdentityFieldsNameCurrentMembers {
+  # The identity fields in IdentityFields (setting; reference names such as Custom.Requestor,
+  # Custom.FunctionalExpert, or their Analytics names) hold, on open items, identities with an
+  # entitlement in the organization; the WRK812 check for fields other than Assigned To.
+  # Reads each field's identity from Analytics; a field that is not an Analytics identity
+  # column is noted and skipped. Needs Member Entitlement Management (Read).
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $fields = @(Get-SettingList 'IdentityFields' @())
+  if ($fields.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No IdentityFields setting; nothing checked." -Note "No IdentityFields setting"
+    return
+  }
+  $set = Get-EntitledIdentitySet
+  $items = New-Object System.Collections.Generic.List[object]
+  $notes = @()
+  $checked = 0
+  foreach ($spec in $fields) {
+    $name = ConvertTo-AnalyticsFieldName $spec
+    $label = ($name -replace '^Custom_', '')
+    try {
+      $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + (Get-OpenFilter) + " and $($name)SK ne null") `
+        -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath),$name(`$select=UserId,UserName,UserEmail)"
+    } catch {
+      if ($_.Exception.Message -match 'HTTP 400') { $notes += "$spec is not an identity column here"; continue }
+      throw
+    }
+    $checked += $rows.Count
+    $outside = @($rows | Where-Object { -not (Test-IsEntitled $set ([string]$_.$name.UserId) ([string]$_.$name.UserEmail)) })
+    $kinds = Get-IdentityKinds @($outside | ForEach-Object { [string]$_.$name.UserId } | Select-Object -Unique)
+    foreach ($w in $outside) {
+      $k = $kinds[[string]$w.$name.UserId]
+      if ($k -and ($k.IsGroup -or $k.IsShared)) { continue }
+      $items.Add((New-WorkItemRow $Project $w "$label is $($w.$name.UserName), who has no access to the organization"))
+    }
+  }
+  $extra = if ($notes.Count -gt 0) { "; " + ($notes -join '; ') } else { "" }
+  $detail = if ($items.Count -gt 0) { (Get-TypeCounts $items.ToArray()) + $extra } else { "" }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every $($fields -join ', ') on an open item names a current member ($checked values checked)$extra" `
+    -Singular "identity field names someone who is not a member" -Plural "identity fields name someone who is not a member" -Detail $detail
+}
+
+function Rule_WRK817_EpicsAndFeaturesAreCreatedByProductOwnerAccounts {
+  # Created By on every open Epic and Feature is one of the ProductOwners (setting; display
+  # names or emails): portfolio items come from the business through the Product Owner, not
+  # from the team. No setting, nothing checked.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $owners = @(Get-SettingList 'ProductOwners' @())
+  if ($owners.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No ProductOwners setting; nothing checked." -Note "No ProductOwners setting"
+    return
+  }
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter @('Epic', 'Feature')) + (Get-OpenFilter)) `
+    -Select "WorkItemId,Title,WorkItemType,State,CreatedDate" -Expand "Area(`$select=AreaPath),CreatedBy(`$select=UserName,UserEmail)"
+  $items = @(foreach ($w in $rows) {
+    $name = if ($w.CreatedBy) { [string]$w.CreatedBy.UserName } else { "" }
+    $mail = if ($w.CreatedBy) { [string]$w.CreatedBy.UserEmail } else { "" }
+    if (-not (Test-NameInList $owners @($name, $mail))) {
+      $who = if ($name) { $name } else { "an unknown account" }
+      New-WorkItemRow $Project $w "Created by $who on $(Format-Day $w.CreatedDate), not a Product Owner"
+    }
+  })
+  $byWho = (@($items | ForEach-Object { $_.Problem -replace '^Created by (.*) on .*$', '$1' }) | Group-Object | Sort-Object Count -Descending | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ', '
+  $detail = if ($items.Count -gt 0) { "$(Get-TypeCounts $items); by $byWho" } else { "" }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every open Epic and Feature was created by a Product Owner ($($rows.Count) checked)" `
+    -Singular "open Epic or Feature was not created by a Product Owner" -Plural "open Epics and Features were not created by a Product Owner" -Detail $detail
+}
+
+
+# ---- State flow and estimates (WRK830 to WRK857)
+
+function Rule_WRK830_NoReopenedItems {
+  # No item went from a Completed state back to an open one in the last CycleWindowDays
+  # (setting, 90): reopening clears Completed Date and stretches Cycle Time; new work is a new
+  # item. Reads WorkItemRevisions, first for items with a Completed revision superseded in the
+  # window, then their histories. A move to Removed is not a reopen.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = [int](Get-Setting 'CycleWindowDays' 90)
+  $cutoff = Get-UtcCutoff $days
+  $cutoffInstant = ConvertTo-UtcInstant $cutoff
+  $closed = Get-AnalyticsEntity -Project $Project -Entity 'WorkItemRevisions' -Filter ((New-TypeFilter $script:HierarchyTypes) + " and StateCategory eq 'Completed' and RevisedDate ge $cutoff and IsCurrent eq false") -Select 'WorkItemId'
+  $ids = @($closed | ForEach-Object { [int]$_.WorkItemId } | Select-Object -Unique)
+  $items = New-Object System.Collections.Generic.List[object]
+  if ($ids.Count -gt 0) {
+    $revs = Get-WorkItemRevisionRows -Project $Project -Ids $ids -Filter "RevisedDate ge $cutoff" `
+      -Select 'WorkItemId,Revision,ChangedDate,State,StateCategory,Title,WorkItemType' -Expand "Area(`$select=AreaPath)"
+    $histories = Get-RevisionHistories $revs
+    foreach ($k in $histories.Keys) {
+      $h = $histories[$k]
+      $reopens = New-Object System.Collections.Generic.List[object]
+      for ($i = 1; $i -lt $h.Count; $i++) {
+        $prev = $h[$i - 1]; $r = $h[$i]
+        if ([int]$r.Revision -ne [int]$prev.Revision + 1) { continue }
+        if ([string]$prev.StateCategory -ne 'Completed') { continue }
+        if (-not $r.StateCategory -or [string]$r.StateCategory -eq 'Completed') { continue }
+        if ((ConvertTo-UtcInstant $r.ChangedDate) -lt $cutoffInstant) { continue }
+        $reopens.Add([pscustomobject]@{ From = [string]$prev.State; To = [string]$r.State; On = $r.ChangedDate })
+      }
+      if ($reopens.Count -gt 0) {
+        $last = $reopens[$reopens.Count - 1]
+        $items.Add((New-WorkItemRow $Project $h[-1] ("Reopened {0}, last on {1} ({2} to {3})" -f (Format-Count $reopens.Count 'time'), (Format-Day $last.On), $last.From, $last.To)))
+      }
+    }
+  }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No item was reopened in the last $days days ($($ids.Count) changed after closing)" `
+    -Singular "item was reopened in the last $days days" -Plural "items were reopened in the last $days days" -Detail (Get-TypeCounts $items.ToArray())
+}
+
+function Rule_WRK840_NoItemsClosedStraightFromNew {
+  # No item closed in the last CycleWindowDays (setting, 90) went to Completed straight from a
+  # Proposed state (New, Ready, To Do) or was created closed: work that never went In
+  # Progress bypassed the board and has no cycle time. Reads WorkItemRevisions of the items
+  # closed in the window and looks at the state before the last close.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = [int](Get-Setting 'CycleWindowDays' 90)
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + " and StateCategory eq 'Completed' and CompletedDate ge $(Get-UtcCutoff $days)") `
+    -Select "WorkItemId,Title,WorkItemType,State,CompletedDate" -Expand "Area(`$select=AreaPath)"
+  $items = New-Object System.Collections.Generic.List[object]
+  if ($rows.Count -gt 0) {
+    $histories = Get-RevisionHistories (Get-WorkItemRevisionRows -Project $Project -Ids @($rows | ForEach-Object { [int]$_.WorkItemId }) -Select 'WorkItemId,Revision,State,StateCategory')
+    foreach ($w in $rows) {
+      $h = $histories[[int]$w.WorkItemId]
+      if (-not $h -or $h.Count -eq 0) { continue }
+      # The revision that closed it last: the first of the trailing run of Completed revisions.
+      $i = $h.Count - 1
+      while ($i -gt 0 -and [string]$h[$i - 1].StateCategory -eq 'Completed') { $i-- }
+      if ([string]$h[$i].StateCategory -ne 'Completed') { continue }
+      if ($i -eq 0) {
+        $items.Add((New-WorkItemRow $Project $w "Created as $($h[0].State), closed $(Format-Day $w.CompletedDate)"))
+      } elseif ([string]$h[$i - 1].StateCategory -eq 'Proposed') {
+        $items.Add((New-WorkItemRow $Project $w ("{0} to {1} on {2} with no In Progress between" -f $h[$i - 1].State, $h[$i].State, (Format-Day $w.CompletedDate))))
+      }
+    }
+  }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every item closed in the last $days days went through In Progress ($($rows.Count) checked)" `
+    -Singular "item was closed straight from New" -Plural "items were closed straight from New" -Detail (Get-TypeCounts $items.ToArray())
+}
+
+function Rule_WRK855_ClosedSprintStoriesKeepTheirEstimate {
+  # Every Story (and Bug when BugsAreRequirements is on) closed in the last CycleWindowDays
+  # (setting, 90) while in a sprint carries an estimate (EstimateField): velocity is counted
+  # from closed items, so a blank undercounts it. The closed-item half of WRK850.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = [int](Get-Setting 'CycleWindowDays' 90)
+  $field = [string](Get-Setting 'EstimateField' 'StoryPoints')
+  $rows = Get-AnalyticsWorkItems -Project $Project `
+    -Filter ((New-TypeFilter (Get-RequirementTypes)) + " and StateCategory eq 'Completed' and CompletedDate ge $(Get-UtcCutoff $days)") `
+    -Select "WorkItemId,Title,WorkItemType,State,CompletedDate,$field" -Expand "Area(`$select=AreaPath),Iteration(`$select=IterationPath,StartDate,EndDate)"
+  $inSprint = @($rows | Where-Object { Test-IsSprint $_.Iteration })
+  $items = @($inSprint | Where-Object { $null -eq $_.$field } |
+    ForEach-Object { New-WorkItemRow $Project $_ "Closed $(Format-Day $_.CompletedDate) in $($_.Iteration.IterationPath) with no $field" })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every sprint item closed in the last $days days has an estimate ($($inSprint.Count) checked)" `
+    -Singular "sprint item closed in the last $days days has no estimate" -Plural "sprint items closed in the last $days days have no estimate" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK857_EstimatesDoNotChangeAfterTheSprintStarts {
+  # The share of each sprint's Stories (and Bugs when BugsAreRequirements is on) whose
+  # estimate (EstimateField) was changed while the sprint ran, from its first day (Sprint
+  # Planning) on, stays at or below EstimateChangeMaxPercent (setting, 10). Re-sizing at
+  # planning is allowed but not the norm. Looks at sprints that started in the last
+  # CycleWindowDays; an item counts for a sprint when it sat in it while it ran, and setting
+  # a first estimate is not a change. Reads WorkItemRevisions.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = [int](Get-Setting 'CycleWindowDays' 90)
+  $max = [double](Get-Setting 'EstimateChangeMaxPercent' 10)
+  $field = [string](Get-Setting 'EstimateField' 'StoryPoints')
+  $today = (Get-Date).ToUniversalTime().Date
+  $sprints = @(Get-SprintCalendar $Project | Where-Object { $_.Start -le $today -and $_.Start -ge $today.AddDays(-$days) })
+  if ($sprints.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No sprint started in the last $days days; nothing checked." -Note "No sprints in the last $days days"
+    return
+  }
+  $byPath = @{}
+  foreach ($s in $sprints) {
+    $byPath[$s.Path.ToLowerInvariant()] = [pscustomobject]@{ Sprint = $s; StartSK = (Get-DaySK $s.Start); EndSK = (Get-DaySK $s.End); Members = @{}; Changed = @{} }
+  }
+  $from = ($sprints | Sort-Object Start | Select-Object -First 1).Start.AddDays(-1)
+  $revs = Get-AnalyticsEntity -Project $Project -Entity 'WorkItemRevisions' -Filter ((New-TypeFilter (Get-RequirementTypes)) + " and RevisedDate ge $($from.ToString('yyyy-MM-dd'))T00:00:00Z") `
+    -Select "WorkItemId,Revision,Title,WorkItemType,State,ChangedDate,ChangedDateSK,RevisedDateSK,$field" -Expand "Iteration(`$select=IterationPath),Area(`$select=AreaPath)"
+  $histories = Get-RevisionHistories $revs
+  foreach ($k in $histories.Keys) {
+    $h = $histories[$k]
+    for ($i = 0; $i -lt $h.Count; $i++) {
+      $r = $h[$i]
+      $path = if ($r.Iteration) { ([string]$r.Iteration.IterationPath).ToLowerInvariant() } else { "" }
+      if (-not $byPath.ContainsKey($path)) { continue }
+      $b = $byPath[$path]
+      $revised = if ($r.RevisedDateSK) { [int]$r.RevisedDateSK } else { 99991231 }
+      if ([int]$r.ChangedDateSK -gt $b.EndSK -or $revised -lt $b.StartSK) { continue }
+      $b.Members[$k] = $h[-1]
+      if ($i -eq 0) { continue }
+      $prev = $h[$i - 1]
+      if ([int]$r.Revision -ne [int]$prev.Revision + 1) { continue }
+      $sk = [int]$r.ChangedDateSK
+      if ($sk -lt $b.StartSK -or $sk -gt $b.EndSK) { continue }
+      if ($null -eq $prev.$field -or [string]$prev.$field -eq [string]$r.$field) { continue }
+      $new = if ($null -eq $r.$field) { 'empty' } else { [string]$r.$field }
+      $b.Changed[$k] = "$field $($prev.$field) to $new on $(Format-Day $r.ChangedDate), in $($b.Sprint.Name)"
+    }
+  }
+  $parts = @()
+  $items = New-Object System.Collections.Generic.List[object]
+  $worst = 0.0
+  foreach ($b in ($byPath.Values | Sort-Object { $_.Sprint.Start })) {
+    if ($b.Members.Count -eq 0) { continue }
+    $share = [math]::Round(100.0 * $b.Changed.Count / $b.Members.Count)
+    if ($share -gt $worst) { $worst = $share }
+    $parts += "$($b.Sprint.Name): $($b.Changed.Count) of $($b.Members.Count) ($share%)"
+    if ($share -gt $max) {
+      foreach ($k in $b.Changed.Keys) { $items.Add((New-WorkItemRow $Project $b.Members[$k] $b.Changed[$k])) }
+    }
+  }
+  if ($parts.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No Stories sat in the sprints that started in the last $days days; nothing checked." -Note "No sprint Stories to check"
+    return
+  }
+  $summary = $parts -join '; '
+  if ($items.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "Estimates changed during the sprint within $max%: $summary." -Note "Estimate changes within $max% per sprint ($summary)"
+    return
+  }
+  Add-Result -Project $Project -Rule $code -Status $script:StatusWarning -Description "Estimates changed during the sprint above $max%: $summary." `
+    -Note "Up to $worst% of a sprint's Stories re-estimated after it started, limit $max%" -Items @($items | Sort-Object Type, Id)
+}
+
+
+# ======== Testing (WRK605 to WRK680)
+
+# ---- Shared helpers for the testing rules (WRK605 to WRK680)
+
+function Get-TestWindowDays { return [int](Get-Setting 'TestWindowDays' 30) }
+
+function Get-TestPlanList($Project) {
+  # Every test plan in the project (Test Plans REST API, GET), cached per project.
+  if (-not $script:TestPlanCache) { $script:TestPlanCache = @{} }
+  $key = [string]$Project.id
+  if (-not $script:TestPlanCache.ContainsKey($key)) {
+    $rows = Invoke-AdoGet -Uri ($script:CoreBase + "$($Project.id)/_apis/testplan/plans?includePlanDetails=true&api-version=$($script:ApiVersion)") -AllPages
+    $script:TestPlanCache[$key] = @($rows)
+  }
+  return ,$script:TestPlanCache[$key]
+}
+
+function Test-TestPlanActive($Plan) {
+  # A plan is active when its state is Active and, when TestPlanEndDateCounts (setting,
+  # false) is true, its end date has not passed. Plans default to a one-week end date that
+  # teams often never move, so by default the state alone decides.
+  if ([string]$Plan.state -ine 'Active') { return $false }
+  if (-not [bool](Get-Setting 'TestPlanEndDateCounts' $false)) { return $true }
+  $end = ConvertTo-UtcInstant $Plan.endDate
+  if ($null -eq $end -or $end.Year -lt 2000) { return $true }
+  return ($end.Date -ge (Get-Date).ToUniversalTime().Date)
+}
+
+function Get-ActiveTestPlans($Project) {
+  $plans = Get-TestPlanList $Project
+  return ,@($plans | Where-Object { Test-TestPlanActive $_ })
+}
+
+function Get-TestPlanSuites($Project, $Plan) {
+  # Every suite in a plan, cached per plan.
+  if (-not $script:TestSuiteCache) { $script:TestSuiteCache = @{} }
+  $key = "$($Project.id)|$($Plan.id)"
+  if (-not $script:TestSuiteCache.ContainsKey($key)) {
+    $rows = Invoke-AdoGet -Uri ($script:CoreBase + "$($Project.id)/_apis/testplan/Plans/$($Plan.id)/suites?api-version=$($script:ApiVersion)") -AllPages
+    $script:TestSuiteCache[$key] = @($rows)
+  }
+  return ,$script:TestSuiteCache[$key]
+}
+
+function Get-TestPlanPoints($Project, $Plan) {
+  # Every test point in a plan: one recursive read from the root suite, cached per plan. Each
+  # point names its own suite (testSuite), tester, test case and latest outcome.
+  if (-not $script:TestPointCache) { $script:TestPointCache = @{} }
+  $key = "$($Project.id)|$($Plan.id)"
+  if (-not $script:TestPointCache.ContainsKey($key)) {
+    $rows = @()
+    if ($Plan.rootSuite -and $Plan.rootSuite.id) {
+      $rows = Invoke-AdoGet -Uri ($script:CoreBase + "$($Project.id)/_apis/testplan/Plans/$($Plan.id)/Suites/$($Plan.rootSuite.id)/TestPoint?isRecursive=true&includePointDetails=true&api-version=$($script:ApiVersion)") -AllPages
+    }
+    $script:TestPointCache[$key] = @($rows)
+  }
+  return ,$script:TestPointCache[$key]
+}
+
+function Get-TestSuiteUrl($Project, $PlanId, $SuiteId) {
+  return $script:CoreBase + [uri]::EscapeDataString($Project.name) + "/_testPlans/execute?planId=$PlanId&suiteId=$SuiteId"
+}
+
+function Get-TestPointOutcome($Point) {
+  # The point's latest outcome in lower case, '' when it has never been run.
+  $o = ''
+  if ($Point.results) { $o = ([string]$Point.results.outcome).ToLowerInvariant() }
+  if ($o -in 'unspecified', 'none') { $o = '' }
+  return $o
+}
+
+function Get-TestPointLabel($Point) {
+  # "Plan / Suite / Test Case 123 name" for a point row's title.
+  return "{0} / {1} / Test Case {2} {3}" -f $Point.testPlan.name, $Point.testSuite.name, $Point.testCaseReference.id, $Point.testCaseReference.name
+}
+
+function New-TestPointItem($Project, $Point, [string]$Problem) {
+  New-NamedItem 'Test point' (Get-TestPointLabel $Point) $Problem (Get-TestSuiteUrl $Project $Point.testPlan.id $Point.testSuite.id) ([int]$Point.id)
+}
+
+function Get-ManualTestRuns($Project, [int]$Days) {
+  # Manual test runs updated in the last Days, read in seven-day windows (the most the query
+  # allows), cached per project and window.
+  if (-not $script:TestRunCache) { $script:TestRunCache = @{} }
+  $key = "$($Project.id)|$Days"
+  if (-not $script:TestRunCache.ContainsKey($key)) {
+    $seen = @{}
+    $out = New-Object System.Collections.Generic.List[object]
+    $to = (Get-Date).ToUniversalTime().AddMinutes(1)
+    $from = $to.AddDays(-$Days)
+    $start = $from
+    while ($start -lt $to) {
+      $end = $start.AddDays(7)
+      if ($end -gt $to) { $end = $to }
+      $uri = $script:CoreBase + "$($Project.id)/_apis/test/runs?minLastUpdatedDate=$($start.ToString('yyyy-MM-ddTHH:mm:ssZ'))&maxLastUpdatedDate=$($end.ToString('yyyy-MM-ddTHH:mm:ssZ'))&isAutomated=false&api-version=$($script:ApiVersion)"
+      foreach ($r in (Invoke-AdoGet -Uri $uri -AllPages)) {
+        if ($r -and -not $seen.ContainsKey([int]$r.id) -and -not $r.isAutomated) { $seen[[int]$r.id] = $true; $out.Add($r) }
+      }
+      $start = $end
+    }
+    $script:TestRunCache[$key] = $out.ToArray()
+  }
+  return ,$script:TestRunCache[$key]
+}
+
+function Get-TestRunResultRows($Project, $Run) {
+  # Every result of a run with its iterations (step results) and linked work items, 200 per
+  # page, cached per run.
+  if (-not $script:TestResultCache) { $script:TestResultCache = @{} }
+  $key = "$($Project.id)|$($Run.id)"
+  if (-not $script:TestResultCache.ContainsKey($key)) {
+    $out = New-Object System.Collections.Generic.List[object]
+    $skip = 0
+    $guard = 0
+    do {
+      $guard++
+      if ($guard -gt 100) { throw "Paging guard tripped reading results of test run $($Run.id)" }
+      $page = Invoke-AdoGet -Uri ($script:CoreBase + "$($Project.id)/_apis/test/Runs/$($Run.id)/results?detailsToInclude=iterations,workItems&`$top=200&`$skip=$skip&api-version=$($script:ApiVersion)")
+      $rows = @($page.value)
+      foreach ($r in $rows) { if ($r) { $out.Add($r) } }
+      $skip += 200
+    } while ($rows.Count -eq 200)
+    $script:TestResultCache[$key] = $out.ToArray()
+  }
+  return ,$script:TestResultCache[$key]
+}
+
+function Get-ManualTestResults($Project, [int]$Days, [string]$Outcome = '') {
+  # Results of manual runs completed in the last Days, optionally of one outcome (Passed,
+  # Failed, ...). Each carries its run as .Run for the report.
+  $cutoff = (Get-Date).ToUniversalTime().AddDays(-$Days)
+  $out = New-Object System.Collections.Generic.List[object]
+  foreach ($run in (Get-ManualTestRuns $Project $Days)) {
+    if ($Outcome -and $run.PSObject.Properties['runStatistics'] -and @($run.runStatistics).Count -gt 0 -and
+        @($run.runStatistics | Where-Object { [string]$_.outcome -ieq $Outcome }).Count -eq 0) { continue }
+    foreach ($r in (Get-TestRunResultRows $Project $run)) {
+      if ($Outcome -and [string]$r.outcome -ine $Outcome) { continue }
+      $done = ConvertTo-UtcInstant $r.completedDate
+      if ($null -ne $done -and $done -lt $cutoff) { continue }
+      $r | Add-Member -NotePropertyName Run -NotePropertyValue $run -Force
+      $out.Add($r)
+    }
+  }
+  return ,$out.ToArray()
+}
+
+function New-TestResultItem($Project, $Result, [string]$Problem) {
+  $url = $script:CoreBase + [uri]::EscapeDataString($Project.name) + "/_testManagement/runs?_a=resultSummary&runId=$($Result.testRun.id)&resultId=$($Result.id)"
+  $title = "Run {0} / Test Case {1} {2}" -f $Result.testRun.id, $Result.testCase.id, $Result.testCaseTitle
+  New-NamedItem 'Test result' $title $Problem $url ([int]$Result.id)
+}
+
+function Get-TestStepSummary([string]$Xml) {
+  # Counts the steps in a Microsoft.VSTS.TCM.Steps value and how many carry an expected
+  # result. A shared-steps reference (compref) counts as a step with an expected result,
+  # since its own steps live on the Shared Steps item.
+  $summary = [pscustomobject]@{ Steps = 0; Expected = 0 }
+  if ([string]::IsNullOrWhiteSpace($Xml)) { return $summary }
+  try { $doc = [xml]$Xml } catch { return $summary }
+  foreach ($node in @($doc.SelectNodes('//step'))) {
+    $summary.Steps++
+    $parts = @($node.SelectNodes('parameterizedString'))
+    if ($parts.Count -ge 2 -and (Test-HasText (Get-PlainText ([string]$parts[1].InnerText)))) { $summary.Expected++ }
+  }
+  foreach ($node in @($doc.SelectNodes('//compref'))) { $summary.Steps++; $summary.Expected++ }
+  return $summary
+}
+
+function Get-AcItemCount([string]$Html) {
+  # Acceptance criteria counted as list bullets, or as non-empty lines when there are none
+  # (the WRK167 count).
+  $bullets = ([regex]::Matches($Html, '(?i)<li[\s>]')).Count
+  if ($bullets -gt 0) { return $bullets }
+  return @((Get-PlainText $Html) -split "`n" | Where-Object { $_.Trim() }).Count
+}
+
+function Get-LinkedIds($Relations, [string]$Rel) {
+  # IDs at the far end of the relations of one type (Microsoft.VSTS.Common.TestedBy-Forward ...).
+  return @(@($Relations) | Where-Object { $_.rel -eq $Rel } | ForEach-Object { [int](([string]$_.url) -replace '^.*/', '') })
+}
+
+function New-RestWorkItemRow($Project, [int]$Id, $Fields, [string]$Problem) {
+  # New-WorkItemRow for an item read through the work items REST API.
+  $w = [pscustomobject]@{
+    WorkItemId = $Id; WorkItemType = [string]$Fields.'System.WorkItemType'; Title = [string]$Fields.'System.Title'; State = [string]$Fields.'System.State'
+    Area = [pscustomobject]@{ AreaPath = [string]$Fields.'System.AreaPath' }
+  }
+  return New-WorkItemRow $Project $w $Problem
+}
+
+function Test-StakeholderEntitlement($Entitlement) {
+  # True for an account whose access stops at Stakeholder (or none), which cannot run tests
+  # in the Test Plans hub. A Visual Studio subscription counts as Basic or better.
+  $a = $Entitlement.accessLevel
+  if (-not $a) { return $true }
+  if ([string]$a.licensingSource -ieq 'msdn') { return $false }
+  return ([string]$a.accountLicenseType -in @('stakeholder', 'none', ''))
+}
+
+
+# ---- Testing (WRK605 to WRK680)
+
+function Rule_WRK605_SprintStoriesHaveATestPerAcceptanceCriterion {
+  # Every current-sprint Story or Bug has at least as many Tested By links as it has acceptance
+  # criteria (bullets, or lines when there are none): one test per criterion. Tightens WRK600;
+  # with TestScopeField (setting) set, only items with a value in that field (a Requester) count.
+  # Items with no acceptance criteria are WRK360's business.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter (Get-RequirementTypes)) + (Get-OpenFilter)) `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath),Iteration(`$select=IterationPath,StartDate,EndDate)"
+  $inSprint = @($rows | Where-Object { (Get-SprintPhase $_.Iteration) -eq 'current' })
+  if ($inSprint.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No Stories in the current sprint; nothing to check." -Note "No Stories in the current sprint"
+    return
+  }
+  $ac = 'Microsoft.VSTS.Common.AcceptanceCriteria'
+  $scope = [string](Get-Setting 'TestScopeField' '')
+  $fields = @($ac)
+  if ($scope) { $fields += $scope }
+  $text = Get-TextFieldValues $Project $inSprint $fields
+  if ($scope -and @($inSprint | Where-Object { Test-TypeHasField $text ([string]$_.WorkItemType) $scope }).Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No sprint item type has the field $scope (TestScopeField); nothing checked." -Note "No field $scope on the sprint item types"
+    return
+  }
+  $scoped = @($inSprint | Where-Object {
+      if (-not $scope) { return $true }
+      $f = $text.Values[[int]$_.WorkItemId]
+      $f -and $null -ne $f.$scope -and -not [string]::IsNullOrWhiteSpace([string]$f.$scope)
+    })
+  $withAc = @($scoped | Where-Object { Test-HasText (Get-FieldText $text $_ $ac) })
+  $relations = @{}
+  if ($withAc.Count -gt 0) { $relations = Get-WorkItemRelations -Ids @($withAc | ForEach-Object { [int]$_.WorkItemId }) }
+  $items = @(foreach ($w in $withAc) {
+    $need = Get-AcItemCount (Get-FieldText $text $w $ac)
+    $tests = @(Get-LinkedIds $relations[[int]$w.WorkItemId] 'Microsoft.VSTS.Common.TestedBy-Forward').Count
+    if ($tests -lt $need) { New-WorkItemRow $Project $w ("{0} for {1} in {2}" -f (Format-Count $tests 'linked test case' 'linked test cases'), (Format-Count $need 'acceptance criterion' 'acceptance criteria'), $w.Iteration.IterationPath) }
+  })
+  $scopeNote = if ($scope) { " with a $scope" } else { "" }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every current-sprint Story$scopeNote has a test per acceptance criterion ($($withAc.Count) with criteria checked)" `
+    -Singular "sprint Story has fewer test cases than acceptance criteria" -Plural "sprint Stories have fewer test cases than acceptance criteria" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK610_ClosedStoriesHaveTestCasesWithAPassingOutcome {
+  # No Story or Bug closed in the last TestWindowDays (setting, 30) has a linked test case
+  # that was never run or whose latest result, across every plan, is not Passed: the report
+  # of what shipped untested. Stories with no test case are WRK600's business.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = Get-TestWindowDays
+  $rows = Get-AnalyticsWorkItems -Project $Project `
+    -Filter ((New-TypeFilter (Get-RequirementTypes)) + " and StateCategory eq 'Completed' and CompletedDate ge $(Get-UtcCutoff $days)") `
+    -Select "WorkItemId,Title,WorkItemType,State,CompletedDate" -Expand "Area(`$select=AreaPath)"
+  $relations = @{}
+  if ($rows.Count -gt 0) { $relations = Get-WorkItemRelations -Ids @($rows | ForEach-Object { [int]$_.WorkItemId }) }
+  $tested = @($rows | Where-Object { @(Get-LinkedIds $relations[[int]$_.WorkItemId] 'Microsoft.VSTS.Common.TestedBy-Forward').Count -gt 0 })
+  # Latest outcome per test case over the points of every plan.
+  $latest = @{}
+  if ($tested.Count -gt 0) {
+    foreach ($plan in (Get-TestPlanList $Project)) {
+      foreach ($pt in (Get-TestPlanPoints $Project $plan)) {
+        $outcome = Get-TestPointOutcome $pt
+        if (-not $outcome) { continue }
+        $tc = [int]$pt.testCaseReference.id
+        $when = $null
+        if ($pt.results -and $pt.results.lastResultDetails) { $when = ConvertTo-UtcInstant $pt.results.lastResultDetails.dateCompleted }
+        if ($null -eq $when) { $when = ConvertTo-UtcInstant $pt.lastUpdatedDate }
+        if (-not $latest.ContainsKey($tc) -or $latest[$tc].When -lt $when) { $latest[$tc] = [pscustomobject]@{ Outcome = $outcome; Label = [string]$pt.results.outcome; When = $when } }
+      }
+    }
+  }
+  $items = @(foreach ($w in $tested) {
+    $problems = @(foreach ($tc in (Get-LinkedIds $relations[[int]$w.WorkItemId] 'Microsoft.VSTS.Common.TestedBy-Forward' | Sort-Object -Unique)) {
+      if (-not $latest.ContainsKey($tc)) { "Test Case $tc never run" }
+      elseif ($latest[$tc].Outcome -ne 'passed') { "Test Case $tc last $($latest[$tc].Label) on $($latest[$tc].When.ToString('yyyy-MM-dd'))" }
+    })
+    if ($problems.Count -gt 0) { New-WorkItemRow $Project $w ("Closed {0}; {1}" -f (Format-Day $w.CompletedDate), ($problems -join '; ')) }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every Story closed in the last $days days with test cases has them passing ($($tested.Count) checked)" `
+    -Singular "Story closed in the last $days days has a test case not passing" -Plural "Stories closed in the last $days days have test cases not passing" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK615_PassedResultsComeFromRunningTheSteps {
+  # No Passed result on a manual run in the last TestWindowDays (setting, 30) was recorded
+  # without step results: the quick Pass button in the Execute tab marks the point without
+  # opening the test. Reads the runs and their results with iterations.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = Get-TestWindowDays
+  $passed = Get-ManualTestResults $Project $days 'Passed'
+  $items = @(foreach ($r in $passed) {
+    $steps = 0
+    foreach ($it in @($r.iterationDetails)) { if ($it) { $steps += @($it.actionResults | Where-Object { $_ }).Count } }
+    if ($steps -eq 0) { New-TestResultItem $Project $r ("Passed {0} by {1} with no step results" -f (Format-Day $r.completedDate), $r.runBy.displayName) }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every Passed manual result in the last $days days has step results ($($passed.Count) checked)" `
+    -Singular "Passed result in the last $days days has no step results" -Plural "Passed results in the last $days days have no step results"
+}
+
+function Rule_WRK620_TestCasesOnActiveStoriesHaveSteps {
+  # A test case may start as a title, but once its Story or Bug is in progress it carries
+  # steps, and at least one step says what should happen (an expected result). Shared Steps
+  # references count as steps.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter (Get-RequirementTypes)) + " and (StateCategory eq 'InProgress' or StateCategory eq 'Resolved')") `
+    -Select "WorkItemId,Title,WorkItemType,State"
+  $relations = @{}
+  if ($rows.Count -gt 0) { $relations = Get-WorkItemRelations -Ids @($rows | ForEach-Object { [int]$_.WorkItemId }) }
+  $storyOf = @{}
+  foreach ($w in $rows) {
+    foreach ($tc in (Get-LinkedIds $relations[[int]$w.WorkItemId] 'Microsoft.VSTS.Common.TestedBy-Forward')) { if (-not $storyOf.ContainsKey($tc)) { $storyOf[$tc] = $w } }
+  }
+  $cases = @{}
+  if ($storyOf.Count -gt 0) {
+    $cases = Get-WorkItemFields -Ids @($storyOf.Keys) -Fields @('System.WorkItemType', 'System.Title', 'System.State', 'System.AreaPath', 'Microsoft.VSTS.TCM.Steps')
+  }
+  $checked = 0
+  $items = @(foreach ($tc in ($cases.Keys | Sort-Object)) {
+    $f = $cases[$tc]
+    if ([string]$f.'System.WorkItemType' -ne 'Test Case') { continue }
+    $checked++
+    $s = Get-TestStepSummary ([string]$f.'Microsoft.VSTS.TCM.Steps')
+    $story = $storyOf[$tc]
+    $problem = $null
+    if ($s.Steps -eq 0) { $problem = "No steps" }
+    elseif ($s.Expected -eq 0) { $problem = "$(Format-Count $s.Steps 'step'), none with an expected result" }
+    if ($problem) {
+      $row = New-RestWorkItemRow $Project ([int]$tc) $f ("$problem; tests $($story.WorkItemType) $($story.WorkItemId), $($story.State)")
+      $row.ParentId = [int]$story.WorkItemId; $row.ParentType = [string]$story.WorkItemType
+      $row
+    }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every test case on an active Story has steps with an expected result ($checked checked)" `
+    -Singular "test case on an active Story lacks steps or expected results" -Plural "test cases on active Stories lack steps or expected results"
+}
+
+function Rule_WRK630_TestCasesAreAuthoredByTheAgreedAccounts {
+  # While test authoring is rolled out, every Test Case created in the last TestWindowDays
+  # (setting, 30) was created by one of TestCaseAuthors (setting, names or emails; default the
+  # ProductOwners) and nobody else. No setting, nothing checked.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $authors = @(Get-SettingList 'TestCaseAuthors' @(Get-SettingList 'ProductOwners' @()))
+  if ($authors.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No TestCaseAuthors or ProductOwners setting; nothing checked." -Note "No TestCaseAuthors setting"
+    return
+  }
+  $days = Get-TestWindowDays
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter 'Test Case') + " and StateCategory ne 'Removed' and CreatedDate ge $(Get-UtcCutoff $days)") `
+    -Select "WorkItemId,Title,WorkItemType,State,CreatedDate" -Expand "Area(`$select=AreaPath),CreatedBy(`$select=UserName,UserEmail)"
+  $items = @(foreach ($w in $rows) {
+    $name = if ($w.CreatedBy) { [string]$w.CreatedBy.UserName } else { "" }
+    $mail = if ($w.CreatedBy) { [string]$w.CreatedBy.UserEmail } else { "" }
+    if (-not (Test-NameInList $authors @($name, $mail))) { New-WorkItemRow $Project $w ("Created {0} by {1}, not one of the agreed authors" -f (Format-Day $w.CreatedDate), $name) }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every test case created in the last $days days is by an agreed author ($($rows.Count) checked)" `
+    -Singular "test case created in the last $days days is by someone else" -Plural "test cases created in the last $days days are by someone else"
+}
+
+function Rule_WRK640_TestCasesAreLinkedToAStoryOrBug {
+  # Every open Test Case has a Tests link to a Story, Product Backlog Item or Bug; a case in a
+  # static or per-tester suite has no link unless someone adds it, and without it there is
+  # no trace from requirement to result.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter 'Test Case') + (Get-OpenFilter)) `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $relations = @{}
+  if ($rows.Count -gt 0) { $relations = Get-WorkItemRelations -Ids @($rows | ForEach-Object { [int]$_.WorkItemId }) }
+  $targets = @($rows | ForEach-Object { Get-LinkedIds $relations[[int]$_.WorkItemId] 'Microsoft.VSTS.Common.TestedBy-Reverse' })
+  $types = @{}
+  if ($targets.Count -gt 0) { $types = Get-WorkItemFields -Ids $targets -Fields @('System.WorkItemType') }
+  $allowed = $script:StoryTypes + @('Bug')
+  $items = @(foreach ($w in $rows) {
+    $linked = @(Get-LinkedIds $relations[[int]$w.WorkItemId] 'Microsoft.VSTS.Common.TestedBy-Reverse')
+    if ($linked.Count -eq 0) { New-WorkItemRow $Project $w "No Tests link"; continue }
+    $kinds = @($linked | ForEach-Object { if ($types.ContainsKey($_)) { [string]$types[$_].'System.WorkItemType' } else { 'unreadable' } })
+    if (@($kinds | Where-Object { $allowed -contains $_ }).Count -eq 0) { New-WorkItemRow $Project $w ("Tests only {0}" -f (($kinds | Select-Object -Unique) -join ', ')) }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every open test case tests a Story or Bug ($($rows.Count) checked)" `
+    -Singular "open test case tests no Story or Bug" -Plural "open test cases test no Story or Bug"
+}
+
+function Rule_WRK645_TestArtifactsHaveNoParentOrChild {
+  # No Test Case, Shared Steps, Shared Parameter, Test Plan or Test Suite has a parent or a
+  # child: they join requirements through Tests and Tested By links, and a parent link puts
+  # them on backlogs and into rollups. Removed items are left out.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $testTypes = @('Test Case', 'Shared Steps', 'Shared Parameter', 'Test Plan', 'Test Suite')
+  $tests = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $testTypes) + " and StateCategory ne 'Removed'") `
+    -Select "WorkItemId,Title,WorkItemType,State,ParentWorkItemId" -Expand "Area(`$select=AreaPath)"
+  $byId = @{}
+  foreach ($t in $tests) { $byId[[int]$t.WorkItemId] = $t }
+  $problems = @{}
+  if ($tests.Count -gt 0) {
+    $children = Get-AnalyticsWorkItems -Project $Project -Filter "StateCategory ne 'Removed' and ParentWorkItemId ne null" -Select "WorkItemId,WorkItemType,ParentWorkItemId"
+    $parentIds = @($tests | Where-Object { $_.ParentWorkItemId } | ForEach-Object { [int]$_.ParentWorkItemId })
+    $parentTypes = @{}
+    if ($parentIds.Count -gt 0) { $parentTypes = Get-WorkItemFields -Ids $parentIds -Fields @('System.WorkItemType') }
+    foreach ($t in ($tests | Where-Object { $_.ParentWorkItemId })) {
+      $p = [int]$t.ParentWorkItemId
+      $pt = if ($parentTypes.ContainsKey($p)) { [string]$parentTypes[$p].'System.WorkItemType' } else { 'item' }
+      $problems[[int]$t.WorkItemId] = @("Parent $pt $p")
+    }
+    foreach ($c in $children) {
+      $p = [int]$c.ParentWorkItemId
+      if (-not $byId.ContainsKey($p)) { continue }
+      if (-not $problems.ContainsKey($p)) { $problems[$p] = @() }
+      $problems[$p] += "Child $($c.WorkItemType) $($c.WorkItemId)"
+    }
+  }
+  $items = @(foreach ($id in ($problems.Keys | Sort-Object)) { New-WorkItemRow $Project $byId[$id] ($problems[$id] -join '; ') })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No test artifacts in the parent-child hierarchy ($($tests.Count) checked)" `
+    -Singular "test artifact has a parent or child" -Plural "test artifacts have a parent or child" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK650_TestPointsAreAssignedToANamedTester {
+  # In every active test plan (state Active; end date not passed too when TestPlanEndDateCounts
+  # is true) each test point has a tester, and that tester is one person with Basic access
+  # or better: a group is nobody, and a Stakeholder cannot run tests. Reads user entitlements.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $plans = Get-ActiveTestPlans $Project
+  if ($plans.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No active test plans; nothing to check." -Note "No active test plans"
+    return
+  }
+  $points = @(foreach ($plan in $plans) { foreach ($pt in (Get-TestPlanPoints $Project $plan)) { $pt } })
+  $byName = @{}
+  if (@($points | Where-Object { $_.tester }).Count -gt 0) {
+    foreach ($e in (Get-UserEntitlements)) {
+      foreach ($n in @([string]$e.user.principalName, [string]$e.user.mailAddress)) { if ($n) { $byName[$n.ToLowerInvariant()] = $e } }
+    }
+  }
+  $items = @(foreach ($pt in $points) {
+    if (-not $pt.tester -or -not $pt.tester.uniqueName) { New-TestPointItem $Project $pt "No tester"; continue }
+    $e = $byName[([string]$pt.tester.uniqueName).ToLowerInvariant()]
+    if ($null -eq $e) { New-TestPointItem $Project $pt "Tester $($pt.tester.displayName) is not a user in the organization (a group, or removed)"; continue }
+    if (Test-StakeholderEntitlement $e) { New-TestPointItem $Project $pt "Tester $($pt.tester.displayName) has $($e.accessLevel.licenseDisplayName) access" }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every test point in $(Format-Count $plans.Count 'active plan') has a named tester with Basic access ($($points.Count) checked)" `
+    -Singular "test point has no named tester with Basic access" -Plural "test points have no named tester with Basic access"
+}
+
+function Rule_WRK655_EachTesterSuiteHasOneTester {
+  # Every static suite in an active plan that holds test points has them all assigned to one
+  # person: one named tester per request. Requirement and query suites are left alone.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $plans = Get-ActiveTestPlans $Project
+  if ($plans.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No active test plans; nothing to check." -Note "No active test plans"
+    return
+  }
+  $checked = 0
+  $items = @(foreach ($plan in $plans) {
+    $static = @{}
+    foreach ($s in (Get-TestPlanSuites $Project $plan)) { if ([string]$s.suiteType -ieq 'staticTestSuite') { $static[[int]$s.id] = $s } }
+    $planPoints = Get-TestPlanPoints $Project $plan
+    $groups = @($planPoints | Where-Object { $static.ContainsKey([int]$_.testSuite.id) } | Group-Object { [int]$_.testSuite.id })
+    foreach ($g in $groups) {
+      $checked++
+      $testers = @($g.Group | ForEach-Object { if ($_.tester -and $_.tester.displayName) { [string]$_.tester.displayName } else { '(nobody)' } } | Sort-Object -Unique)
+      if ($testers.Count -gt 1) {
+        $s = $static[[int]$g.Name]
+        New-NamedItem 'Test suite' "$($plan.name) / $($s.name)" ("{0} across {1}: {2}" -f (Format-Count $g.Count 'test point'), (Format-Count $testers.Count 'tester'), ($testers -join ', ')) (Get-TestSuiteUrl $Project $plan.id $s.id) ([int]$s.id)
+      }
+    }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every static suite in an active plan has one tester ($checked checked)" `
+    -Singular "static suite has more than one tester" -Plural "static suites have more than one tester"
+}
+
+function Rule_WRK660_AssignedTestsAreRunPromptly {
+  # Every assigned test point in an active plan that is still waiting to run was assigned (or
+  # reset) no more than TestRunDays (setting, 5) working days ago; the dated record that a
+  # requester was asked to test and did not. The point's last change stands in for the
+  # assignment date, which the API does not keep.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $max = [int](Get-Setting 'TestRunDays' 5)
+  $plans = Get-ActiveTestPlans $Project
+  if ($plans.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No active test plans; nothing to check." -Note "No active test plans"
+    return
+  }
+  $waiting = @(foreach ($plan in $plans) {
+    $planPoints = Get-TestPlanPoints $Project $plan
+    $planPoints | Where-Object { $_.tester -and ($_.isActive -eq $true -or -not (Get-TestPointOutcome $_)) }
+  })
+  $items = @(foreach ($pt in $waiting) {
+    $since = ConvertTo-UtcInstant $pt.lastResetToActive
+    if ($null -eq $since -or $since.Year -lt 2000) { $since = ConvertTo-UtcInstant $pt.lastUpdatedDate }
+    $age = Get-WorkingDaysSince $since
+    if ($age -gt $max) { New-TestPointItem $Project $pt ("Assigned to {0} since {1}, {2} working days, not run" -f $pt.tester.displayName, $since.ToString('yyyy-MM-dd'), $age) }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No assigned test point has waited more than $max working days ($($waiting.Count) waiting)" `
+    -Singular "assigned test point has waited more than $max working days" -Plural "assigned test points have waited more than $max working days"
+}
+
+function Rule_WRK670_FailedTestResultsHaveALinkedWorkItem {
+  # Every Failed result on a manual run in the last TestWindowDays (setting, 30) has a Bug or
+  # Story linked to it: testers record, someone else triages, and an untriaged failure is a
+  # dropped ball.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = Get-TestWindowDays
+  $failed = Get-ManualTestResults $Project $days 'Failed'
+  $items = @(foreach ($r in $failed) {
+    $linked = @()
+    if ($r.PSObject.Properties['associatedBugs']) { $linked = @($r.associatedBugs | Where-Object { $_ }) }
+    if ($linked.Count -eq 0) { New-TestResultItem $Project $r ("Failed {0} by {1}; no linked work item" -f (Format-Day $r.completedDate), $r.runBy.displayName) }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every failed manual result in the last $days days has a linked work item ($($failed.Count) checked)" `
+    -Singular "failed result in the last $days days has no linked work item" -Plural "failed results in the last $days days have no linked work item"
+}
+
+function Rule_WRK672_FailedResultsCarryACommentOrAttachment {
+  # Every Failed result on a manual run in the last TestWindowDays (setting, 30) has a comment
+  # or an attachment, on the result, its iteration or a step, so whoever triages can
+  # reproduce it. Attachments on the result are read only for results with no comment.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = Get-TestWindowDays
+  $failed = Get-ManualTestResults $Project $days 'Failed'
+  $items = @(foreach ($r in $failed) {
+    $has = (Test-HasText ([string]$r.comment)) -or (Test-HasText ([string]$r.errorMessage))
+    foreach ($it in @($r.iterationDetails | Where-Object { $_ })) {
+      if ($has) { break }
+      if ((Test-HasText ([string]$it.comment)) -or (Test-HasText ([string]$it.errorMessage)) -or @($it.attachments | Where-Object { $_ }).Count -gt 0) { $has = $true; break }
+      foreach ($a in @($it.actionResults | Where-Object { $_ })) {
+        if ((Test-HasText ([string]$a.comment)) -or (Test-HasText ([string]$a.errorMessage))) { $has = $true; break }
+      }
+    }
+    if (-not $has) {
+      $att = Invoke-AdoGet -Uri ($script:CoreBase + "$($Project.id)/_apis/test/Runs/$($r.testRun.id)/Results/$($r.id)/attachments?api-version=$($script:ApiVersion)") -AllPages
+      if (@($att | Where-Object { $_ -and $_.PSObject.Properties['id'] }).Count -gt 0) { $has = $true }
+    }
+    if (-not $has) { New-TestResultItem $Project $r ("Failed {0} by {1}; no comment or attachment" -f (Format-Day $r.completedDate), $r.runBy.displayName) }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every failed manual result in the last $days days carries a comment or attachment ($($failed.Count) checked)" `
+    -Singular "failed result in the last $days days has no comment or attachment" -Plural "failed results in the last $days days have no comment or attachment"
+}
+
+function Rule_WRK680_TestPlansAndSuitesFollowTheNamingPattern {
+  # Active test plan names match TestPlanNamePattern and their static and query suite names
+  # match TestSuiteNamePattern (settings, regular expressions) once the naming is agreed.
+  # Requirement suites are named by Azure DevOps and the root suite after the plan, so both are
+  # skipped. Empty settings, nothing checked.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $planPattern = [string](Get-Setting 'TestPlanNamePattern' '')
+  $suitePattern = [string](Get-Setting 'TestSuiteNamePattern' '')
+  if (-not $planPattern -and -not $suitePattern) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No TestPlanNamePattern or TestSuiteNamePattern setting; nothing checked." -Note "No test naming pattern set"
+    return
+  }
+  $plans = Get-ActiveTestPlans $Project
+  $checked = 0
+  $items = @(foreach ($plan in $plans) {
+    $checked++
+    $planUrl = Get-TestSuiteUrl $Project $plan.id $plan.rootSuite.id
+    if ($planPattern -and [string]$plan.name -notmatch $planPattern) { New-NamedItem 'Test plan' ([string]$plan.name) "Plan name does not match $planPattern" $planUrl ([int]$plan.id) }
+    if (-not $suitePattern) { continue }
+    foreach ($s in (Get-TestPlanSuites $Project $plan)) {
+      if ([string]$s.suiteType -ieq 'requirementTestSuite' -or -not $s.parentSuite) { continue }
+      $checked++
+      if ([string]$s.name -notmatch $suitePattern) { New-NamedItem 'Test suite' "$($plan.name) / $($s.name)" "Suite name does not match $suitePattern" (Get-TestSuiteUrl $Project $plan.id $s.id) ([int]$s.id) }
+    }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every active test plan and suite follows the naming pattern ($checked checked)" `
+    -Singular "test plan or suite name breaks the pattern" -Plural "test plan and suite names break the pattern" -Detail (Get-TypeCounts $items)
+}
+
+
+# ======== Hierarchy and placement (WRK707 to WRK798)
+
+# ---- Shared helpers for links, PIs, team backlog levels and backlog order (WRK707 to WRK798)
+
+function Get-WorkItemLinkRows {
+  # Current links of the given types whose source item is in the project, from the Analytics
+  # WorkItemLinks entity (GET). Each link appears once per direction: a Successor link is a
+  # Dependency-Forward row from the predecessor and a Dependency-Reverse row from the
+  # successor. -OpenSource keeps links whose source is open (IgnoreStateCategories); Filter is
+  # an extra OData condition. Assign the result; @(Get-WorkItemLinkRows ...) would nest it.
+  param(
+    [Parameter(Mandatory = $true)]$Project,
+    [Parameter(Mandatory = $true)][string[]]$LinkTypes,
+    [switch]$OpenSource,
+    [string]$Filter,
+    [string]$Select = 'SourceWorkItemId,TargetWorkItemId,LinkTypeReferenceName',
+    [string]$Expand
+  )
+  $now = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+  # A current link has a DeletedDate in 9999; a deleted one keeps the day it went.
+  $f = "DeletedDate gt $now and (" + (($LinkTypes | ForEach-Object { "LinkTypeReferenceName eq '$(ConvertTo-ODataString $_)'" }) -join ' or ') + ")"
+  if ($OpenSource) { $f += ((Get-OpenFilter) -replace 'StateCategory', 'SourceWorkItem/StateCategory') }
+  if ($Filter) { $f += " and ($Filter)" }
+  $rows = Get-AnalyticsEntity -Project $Project -Entity 'WorkItemLinks' -Filter $f -Select $Select -Expand $Expand
+  return ,$rows
+}
+
+function Get-LinkSourceExpand {
+  # The $expand that gives a WorkItemLinks row the fields New-WorkItemRow reads from its source.
+  return "SourceWorkItem(`$select=WorkItemId,Title,WorkItemType,State;`$expand=Area(`$select=AreaPath))"
+}
+
+function Get-OpenWorkItemMap($Project, [string[]]$Types, [string]$ExtraSelect = '') {
+  # The open items of the given types keyed by ID, with state category, area and iteration
+  # (path and dates). ExtraSelect adds columns, such as the backlog order field.
+  $select = "WorkItemId,Title,WorkItemType,State,StateCategory"
+  if ($ExtraSelect) { $select += ",$ExtraSelect" }
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $Types) + (Get-OpenFilter)) `
+    -Select $select -Expand "Area(`$select=AreaPath),Iteration(`$select=IterationPath,StartDate,EndDate)"
+  $map = @{}
+  foreach ($r in $rows) { $map[[int]$r.WorkItemId] = $r }
+  return $map
+}
+
+function Get-BacklogOrderField($Project) {
+  # The Analytics column that holds backlog order: BacklogPriority on Scrum, StackRank on
+  # Agile and CMMI. Read from the Feature type's fields; BacklogPriority when unsure.
+  $names = @(Get-WorkItemTypeFieldNames $Project 'Feature')
+  if ($names -contains 'Microsoft.VSTS.Common.StackRank' -and $names -notcontains 'Microsoft.VSTS.Common.BacklogPriority') { return 'StackRank' }
+  return 'BacklogPriority'
+}
+
+function Get-OrderKey($Row, [string]$Field) {
+  # A row's backlog order as a number; unranked items sort last.
+  $v = $Row.$Field
+  if ($null -eq $v) { return [double]::MaxValue }
+  return [double]$v
+}
+
+function Test-SafeIterationTree($Project) {
+  # True when the iteration tree has the CFG155 shape: most nodes directly under the root are
+  # PIs named YY.N (26.1). A stray archive node does not switch the PI rules off; badly
+  # named PIs and sprints are CFG155's business.
+  $top = @(Get-TreeNodes (Get-ClassificationTree $Project 'iteration') | Where-Object { $_.Depth -eq 1 })
+  if ($top.Count -eq 0) { return $false }
+  $pis = @($top | Where-Object { [string]$_.Node.name -match '^\d{2}\.[1-9]\d?$' }).Count
+  return ($pis * 2 -gt $top.Count)
+}
+
+function Get-SafePiName($Project, [string]$IterationPath) {
+  # The PI an iteration path sits in on a CFG155 tree ("IT\26.1\26.1.3" and "IT\26.1" give
+  # "26.1"); $null at the root or under a node that is not named YY.N.
+  $root = [string]$Project.name
+  if (-not $IterationPath -or -not $IterationPath.StartsWith("$root\", [System.StringComparison]::OrdinalIgnoreCase)) { return $null }
+  $first = $IterationPath.Substring($root.Length + 1).Split('\')[0]
+  if ($first -match '^\d{2}\.[1-9]\d?$') { return $first }
+  return $null
+}
+
+function ConvertTo-PiOrder([string]$Pi) {
+  # 26.1 -> 2601, so PIs compare in calendar order (26.10 after 26.9).
+  $parts = $Pi.Split('.')
+  return ([int]$parts[0] * 100 + [int]$parts[1])
+}
+
+function Get-TeamBacklogLevels($Project) {
+  # Each team (from Get-TeamBacklogs) with the backlog levels its settings switch on, keyed by
+  # category (Microsoft.EpicCategory, Microsoft.FeatureCategory, Microsoft.RequirementCategory);
+  # a level the settings do not mention is on. Cached per project.
+  if (-not $script:TeamLevelCache) { $script:TeamLevelCache = @{} }
+  $key = [string]$Project.id
+  if (-not $script:TeamLevelCache.ContainsKey($key)) {
+    $byName = @{}
+    foreach ($t in (Get-AdoTeams $Project)) { $byName[[string]$t.name] = $t }
+    $list = @(foreach ($b in (Get-TeamBacklogs $Project)) {
+      $team = $byName[$b.Team]
+      $levels = @{ 'Microsoft.EpicCategory' = $true; 'Microsoft.FeatureCategory' = $true; 'Microsoft.RequirementCategory' = [bool]$b.Requirements }
+      if ($team) {
+        $ts = Invoke-AdoGet -Uri ($script:CoreBase + "$($Project.id)/$($team.id)/_apis/work/teamsettings?api-version=$($script:ApiVersion)")
+        if ($ts.backlogVisibilities) {
+          foreach ($p in $ts.backlogVisibilities.PSObject.Properties) { $levels[[string]$p.Name] = [bool]$p.Value }
+        }
+      }
+      [pscustomobject]@{ Team = $b.Team; Areas = $b.Areas; Levels = $levels }
+    })
+    $script:TeamLevelCache[$key] = $list
+  }
+  return ,$script:TeamLevelCache[$key]
+}
+
+
+# ---- Links: project boundary, parents, duplicates, dependencies (WRK707 to WRK713)
+
+function Rule_WRK707_ParentAndChildAreInTheSameProject {
+  # No open item has a parent or a child in another project: a Story under a Feature in
+  # another project is on neither project's backlog and breaks the rollups. In the HubSpoke
+  # model every work item belongs in the hub, so a cross-project link means one end sits in a
+  # spoke. Reads the Analytics WorkItemLinks entity; the other project is named through REST.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $types = @('System.LinkTypes.Hierarchy-Reverse', 'System.LinkTypes.Hierarchy-Forward')
+  $links = $null
+  try {
+    $links = Get-WorkItemLinkRows -Project $Project -LinkTypes $types -OpenSource -Filter "TargetWorkItem/ProjectSK ne $($Project.id)" -Expand (Get-LinkSourceExpand)
+  } catch {
+    if ($_.Exception.Message -notmatch 'HTTP 40[03]') { throw }
+  }
+  if ($null -eq $links) {
+    # Analytics would not filter on the other end (the PAT cannot see every project): read
+    # every parent and child link of the open items and resolve the other end through REST.
+    $all = Get-WorkItemLinkRows -Project $Project -LinkTypes $types -OpenSource -Expand (Get-LinkSourceExpand)
+    $where = @{}
+    if ($all.Count -gt 0) { $where = Get-WorkItemFields -Ids @($all | ForEach-Object { [int]$_.TargetWorkItemId }) -Fields @('System.TeamProject') }
+    $links = @($all | Where-Object { $t = [int]$_.TargetWorkItemId; -not $where.ContainsKey($t) -or [string]$where[$t].'System.TeamProject' -ine [string]$Project.name })
+  }
+  $other = @{}
+  if ($links.Count -gt 0) { $other = Get-WorkItemFields -Ids @($links | ForEach-Object { [int]$_.TargetWorkItemId }) -Fields @('System.TeamProject', 'System.WorkItemType') }
+  $items = @(foreach ($l in $links) {
+    $t = [int]$l.TargetWorkItemId
+    $ttype = 'item'; $tproj = 'a project this PAT cannot read'
+    if ($other.ContainsKey($t)) { $ttype = [string]$other[$t].'System.WorkItemType'; $tproj = "project " + [string]$other[$t].'System.TeamProject' }
+    $isParent = ([string]$l.LinkTypeReferenceName -eq 'System.LinkTypes.Hierarchy-Reverse')
+    $role = if ($isParent) { 'Parent' } else { 'Child' }
+    $row = New-WorkItemRow $Project $l.SourceWorkItem "$role $ttype $t is in $tproj"
+    if ($isParent) { $row.ParentId = $t; $row.ParentType = $ttype }
+    $row
+  })
+  $detail = (@($items | ForEach-Object { $_.Problem -replace '^.* is in (project )?', '' }) | Group-Object | Sort-Object Name | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ', '
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No open item has a parent or child in another project" `
+    -Singular "parent or child link crosses into another project" -Plural "parent or child links cross into another project" -Detail $detail
+}
+
+function Rule_WRK710_NoItemHasMoreThanOneParent {
+  # No open item has more than one parent link. Analytics' ParentWorkItemId shows only one, so
+  # the parent links themselves are counted, from the Analytics WorkItemLinks entity.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $links = Get-WorkItemLinkRows -Project $Project -LinkTypes 'System.LinkTypes.Hierarchy-Reverse' -OpenSource -Select 'SourceWorkItemId,TargetWorkItemId'
+  $groups = @($links | Group-Object SourceWorkItemId)
+  $multi = @($groups | Where-Object { $_.Count -gt 1 })
+  $items = @()
+  if ($multi.Count -gt 0) {
+    $ids = @($multi | ForEach-Object { [int]$_.Name })
+    $rows = @{}
+    for ($i = 0; $i -lt $ids.Count; $i += 150) {
+      $batch = $ids[$i..([Math]::Min($i + 149, $ids.Count - 1))]
+      foreach ($r in (Get-AnalyticsWorkItems -Project $Project -Filter "WorkItemId in ($($batch -join ','))" -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)")) { $rows[[int]$r.WorkItemId] = $r }
+    }
+    $items = @(foreach ($g in $multi) {
+      $id = [int]$g.Name
+      if (-not $rows.ContainsKey($id)) { continue }
+      $parents = @($g.Group | ForEach-Object { [int]$_.TargetWorkItemId } | Sort-Object)
+      New-WorkItemRow $Project $rows[$id] ("{0} parents: {1}" -f $parents.Count, ($parents -join ', '))
+    })
+  }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No open item has more than one parent ($($groups.Count) with a parent checked)" `
+    -Singular "open item has more than one parent" -Plural "open items have more than one parent" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK712_ItemsMarkedAsADuplicateAreClosed {
+  # No open item carries a Duplicate Of link: once an item is known to duplicate another it is
+  # Removed or Closed and the work continues on the original. Reads the Analytics
+  # WorkItemLinks entity; the original's type and state come from REST.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $links = Get-WorkItemLinkRows -Project $Project -LinkTypes 'System.LinkTypes.Duplicate-Reverse' -OpenSource -Expand (Get-LinkSourceExpand)
+  $originals = @{}
+  if ($links.Count -gt 0) { $originals = Get-WorkItemFields -Ids @($links | ForEach-Object { [int]$_.TargetWorkItemId }) -Fields @('System.WorkItemType', 'System.State') }
+  $items = @(foreach ($g in @($links | Group-Object SourceWorkItemId)) {
+    $of = @(foreach ($l in $g.Group) {
+      $t = [int]$l.TargetWorkItemId
+      if ($originals.ContainsKey($t)) { "$($originals[$t].'System.WorkItemType') $t ($($originals[$t].'System.State'))" } else { "item $t" }
+    })
+    New-WorkItemRow $Project $g.Group[0].SourceWorkItem ("{0}, marked Duplicate Of {1}" -f $g.Group[0].SourceWorkItem.State, ($of -join ', '))
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No open item is marked as a duplicate" `
+    -Singular "open item is marked as a duplicate" -Plural "open items are marked as a duplicate" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK713_SuccessorsAreNotScheduledBeforeTheirPredecessors {
+  # No open item with a Predecessor link sits in an iteration that finishes before its open
+  # predecessor's iteration starts, and none is in progress while its predecessor is still in
+  # the Proposed category (New): a dependency the plan contradicts is not one anyone manages.
+  # Links come from the Analytics WorkItemLinks entity; predecessors in other projects or
+  # already closed are left out.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $open = Get-OpenWorkItemMap $Project $script:HierarchyTypes
+  $links = Get-WorkItemLinkRows -Project $Project -LinkTypes 'System.LinkTypes.Dependency-Reverse' -OpenSource -Select 'SourceWorkItemId,TargetWorkItemId'
+  $checked = 0
+  $problems = [ordered]@{}
+  foreach ($l in $links) {
+    $s = $open[[int]$l.SourceWorkItemId]; $p = $open[[int]$l.TargetWorkItemId]
+    if ($null -eq $s -or $null -eq $p) { continue }
+    $checked++
+    $found = @()
+    if ($s.Iteration -and $p.Iteration -and $s.Iteration.EndDate -and $p.Iteration.StartDate) {
+      $sEnd = ConvertTo-IterationDay $s.Iteration.EndDate -End
+      $pStart = ConvertTo-IterationDay $p.Iteration.StartDate
+      if ($sEnd -lt $pStart) {
+        $found += ("In {0}, which ends {1}, before predecessor {2} {3}'s {4} starts {5}" -f $s.Iteration.IterationPath, $sEnd.ToString('yyyy-MM-dd'), $p.WorkItemType, $p.WorkItemId, $p.Iteration.IterationPath, $pStart.ToString('yyyy-MM-dd'))
+      }
+    }
+    if ($s.StateCategory -in 'InProgress', 'Resolved' -and $p.StateCategory -eq 'Proposed') {
+      $found += ("{0} while predecessor {1} {2} is {3}" -f $s.State, $p.WorkItemType, $p.WorkItemId, $p.State)
+    }
+    if ($found.Count -gt 0) {
+      $k = [int]$s.WorkItemId
+      if (-not $problems.Contains($k)) { $problems[$k] = New-Object System.Collections.Generic.List[string] }
+      foreach ($f in $found) { $problems[$k].Add($f) }
+    }
+  }
+  $items = @(foreach ($k in $problems.Keys) { New-WorkItemRow $Project $open[$k] ($problems[$k] -join '; ') })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No successor is scheduled or started ahead of its predecessor ($checked open dependencies checked)" `
+    -Singular "successor is scheduled or started ahead of its predecessor" -Plural "successors are scheduled or started ahead of their predecessors" -Detail (Get-TypeCounts $items)
+}
+
+
+# ---- Placement: PIs, areas, iterations, sprint entry (WRK725 to WRK787)
+
+function Rule_WRK725_ChildrenAreScheduledWithinTheirParentsPi {
+  # On a SAFe-shaped iteration tree (CFG155), an open Story, Bug or Task in a sprint sits in
+  # the PI its open parent is planned in, or a later one; a Story in 26.1.3 under a Feature
+  # planned for 26.2 means the Feature or the Story is in the wrong place. Parents at the root
+  # iteration are not planned yet and are skipped. Other trees pass with a note.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  if (-not (Test-SafeIterationTree $Project)) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "The iteration tree does not follow the SAFe PI shape (CFG155); nothing checked." -Note "Not a SAFe PI tree; nothing checked"
+    return
+  }
+  $parents = Get-OpenWorkItemMap $Project (@('Epic', 'Feature') + $script:StoryTypes + @('Bug'))
+  $children = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter ($script:StoryTypes + @('Bug', 'Task'))) + (Get-OpenFilter) + " and ParentWorkItemId ne null") `
+    -Select "WorkItemId,Title,WorkItemType,State,ParentWorkItemId" -Expand "Area(`$select=AreaPath),Iteration(`$select=IterationPath,StartDate,EndDate)"
+  $checked = 0
+  $items = @(foreach ($c in $children) {
+    if (-not (Test-IsSprint $c.Iteration)) { continue }
+    $p = $parents[[int]$c.ParentWorkItemId]
+    if ($null -eq $p -or -not $p.Iteration) { continue }
+    $cPi = Get-SafePiName $Project ([string]$c.Iteration.IterationPath)
+    $pPi = Get-SafePiName $Project ([string]$p.Iteration.IterationPath)
+    if (-not $cPi -or -not $pPi) { continue }
+    $checked++
+    if ((ConvertTo-PiOrder $cPi) -lt (ConvertTo-PiOrder $pPi)) {
+      $row = New-WorkItemRow $Project $c ("In {0} (PI {1}); parent {2} {3} is planned for PI {4}" -f $c.Iteration.IterationPath, $cPi, $p.WorkItemType, $p.WorkItemId, $pPi)
+      $row.ParentId = [int]$p.WorkItemId; $row.ParentType = [string]$p.WorkItemType
+      $row
+    }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every sprint item is in its parent's PI or a later one ($checked checked)" `
+    -Singular "sprint item sits in a PI before its parent's" -Plural "sprint items sit in a PI before their parent's" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK745_StoriesSitInALeafArea {
+  # Where an area has sub-areas, open Stories sit in one of them rather than at the parent
+  # level, so sub-group filters and boards see everything. The root area is WRK740's business.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $root = [string]$Project.name
+  $nonLeaf = @{}
+  foreach ($n in (Get-TreeNodes (Get-ClassificationTree $Project 'area'))) { if (-not $n.IsLeaf) { $nonLeaf["$root\$($n.Path)".ToLowerInvariant()] = $true } }
+  if ($nonLeaf.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No area has sub-areas; nothing to check." -Note "No area has sub-areas"
+    return
+  }
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:StoryTypes) + (Get-OpenFilter)) -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $items = @($rows | Where-Object { $_.Area -and $nonLeaf.ContainsKey(([string]$_.Area.AreaPath).ToLowerInvariant()) } |
+    ForEach-Object { New-WorkItemRow $Project $_ "In $($_.Area.AreaPath), which has sub-areas" })
+  $detail = (@($items | Group-Object AreaPath | Sort-Object Name | ForEach-Object { "$($_.Name): $($_.Count)" })) -join ', '
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every open Story sits in a leaf area ($($rows.Count) checked)" `
+    -Singular "open Story sits in an area that has sub-areas" -Plural "open Stories sit in an area that has sub-areas" -Detail $detail
+}
+
+function Rule_WRK747_OpenItemsAreNotInAnArchiveArea {
+  # Nothing open sits in one of the ArchiveAreas (setting, comma-separated area paths, their
+  # sub-areas included): legacy areas collapsed after a migration hold history only. No
+  # setting, nothing checked.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $archives = @(Get-SettingList 'ArchiveAreas' @())
+  if ($archives.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No ArchiveAreas setting; nothing checked." -Note "No ArchiveAreas setting"
+    return
+  }
+  $areas = @($archives | ForEach-Object { [pscustomobject]@{ Path = $_; Children = $true } })
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + (Get-OpenFilter)) -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $items = @($rows | Where-Object { $_.Area -and (Test-InTeamAreas $areas ([string]$_.Area.AreaPath)) } |
+    ForEach-Object { New-WorkItemRow $Project $_ "In archive area $($_.Area.AreaPath)" })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No open item sits in $($archives -join ' or ')" `
+    -Singular "open item sits in an archive area" -Plural "open items sit in an archive area" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK750_NoWorkItemsInAreasWithoutATeam {
+  # Every area that holds open work items is selected by a team, directly or through a parent
+  # area with sub-areas included; otherwise that work is on no team's backlog or board.
+  # Lists the areas, with how many open items each holds. CFG335 checks every area, empty or not.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $teams = Get-TeamBacklogs $Project
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + (Get-OpenFilter)) -Select "WorkItemId,WorkItemType" -Expand "Area(`$select=AreaPath)"
+  $groups = @($rows | Where-Object { $_.Area } | Group-Object { [string]$_.Area.AreaPath })
+  $items = @(foreach ($g in ($groups | Sort-Object Name)) {
+    $covered = $false
+    foreach ($t in $teams) { if (Test-InTeamAreas $t.Areas $g.Name) { $covered = $true; break } }
+    if (-not $covered) { New-NamedItem 'Area' $g.Name ("{0}; no team selects this area" -f (Format-Count $g.Count 'open item')) }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every area with open work has a team ($($groups.Count) areas, $($rows.Count) open items)" `
+    -Singular "area with open work has no team" -Plural "areas with open work have no team" -Detail (($items | ForEach-Object { $_.Title }) -join ', ')
+}
+
+function Rule_WRK760_BacklogLevelsEnabledMatchTheAreaHierarchy {
+  # Each team's backlog levels match where its areas sit. A portfolio team (an area that is
+  # the root or one of EpicAreas) shows Epics and Features; a team whose area has another
+  # team's area below it (a program or group level) shows Features; every other team is a
+  # delivery team and shows the requirement backlog (Stories). Extra levels are not flagged.
+  # Reads team areas and backlogVisibilities.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $portfolio = @(Get-SettingList 'EpicAreas' @([string]$Project.name))
+  $teams = Get-TeamBacklogLevels $Project
+  $names = @{ 'Microsoft.EpicCategory' = 'Epics'; 'Microsoft.FeatureCategory' = 'Features'; 'Microsoft.RequirementCategory' = 'Stories' }
+  $kinds = @()
+  $items = @(foreach ($t in $teams) {
+    $paths = @($t.Areas | ForEach-Object { $_.Path })
+    $isPortfolio = @($paths | Where-Object { $p = $_; @($portfolio | Where-Object { $_ -ieq $p }).Count -gt 0 }).Count -gt 0
+    $hasBelow = $false
+    foreach ($u in $teams) {
+      if ($u.Team -eq $t.Team) { continue }
+      foreach ($ua in $u.Areas) { foreach ($p in $paths) { if (([string]$ua.Path).StartsWith("$p\", [System.StringComparison]::OrdinalIgnoreCase)) { $hasBelow = $true } } }
+    }
+    if ($isPortfolio) { $kind = 'portfolio'; $need = @('Microsoft.EpicCategory', 'Microsoft.FeatureCategory') }
+    elseif ($hasBelow) { $kind = 'program'; $need = @('Microsoft.FeatureCategory') }
+    else { $kind = 'delivery'; $need = @('Microsoft.RequirementCategory') }
+    $kinds += $kind
+    $off = @($need | Where-Object { -not $t.Levels[$_] } | ForEach-Object { $names[$_] })
+    if ($off.Count -gt 0) { New-NamedItem 'Team' $t.Team ("{0} team ({1}) has {2} switched off" -f $kind, ($paths -join ', '), ($off -join ' and ')) }
+  })
+  $mix = (@($kinds | Group-Object | Sort-Object Name | ForEach-Object { "$($_.Count) $($_.Name)" })) -join ', '
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every team shows the backlog levels its area calls for ($mix)" `
+    -Singular "team's backlog levels do not match its area" -Plural "teams' backlog levels do not match their area" -Detail (($items | ForEach-Object { "$($_.Title): $($_.Problem)" }) -join '; ')
+}
+
+function Rule_WRK770_ItemsHaveBothAnAreaAndAnIteration {
+  # No open item is in an iteration below the root while its area is the root: it is planned
+  # but on no team's board. Epics are left out, since they live at the root area (WRK140).
+  # The reverse, a team area at the root iteration, is normal for backlog items, so it is
+  # checked only for Tasks already In Progress: started work outside a sprint is on no
+  # taskboard. WRK775 is the same check for Stories and Bugs.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $root = [string]$Project.name
+  $types = @($script:HierarchyTypes | Where-Object { $_ -ne 'Epic' })
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $types) + (Get-OpenFilter)) `
+    -Select "WorkItemId,Title,WorkItemType,State,StateCategory" -Expand "Area(`$select=AreaPath),Iteration(`$select=IterationPath)"
+  $items = @(foreach ($w in $rows) {
+    $area = if ($w.Area) { [string]$w.Area.AreaPath } else { $root }
+    $iter = if ($w.Iteration) { [string]$w.Iteration.IterationPath } else { $root }
+    if ($area -ieq $root -and $iter -ine $root) { New-WorkItemRow $Project $w "In $iter but the root area" }
+    elseif ([string]$w.WorkItemType -eq 'Task' -and $w.StateCategory -in 'InProgress', 'Resolved' -and $area -ine $root -and $iter -ieq $root) { New-WorkItemRow $Project $w "In $area but the root iteration" }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every open item has both an area and an iteration ($($rows.Count) checked)" `
+    -Singular "open item has an iteration without an area, or the reverse" -Plural "open items have an iteration without an area, or the reverse" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK775_StartedAndFinishedStoriesAndBugsHaveAnIteration {
+  # Every Story or Bug in the In Progress, Resolved or Completed state category has an
+  # Iteration Path below the project root; work started or finished outside an iteration is
+  # on no taskboard and missing from velocity. Completed items count when they closed in the
+  # last CycleWindowDays (setting, 90).
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = [int](Get-Setting 'CycleWindowDays' 90)
+  $root = ConvertTo-ODataString ([string]$Project.name)
+  $rows = Get-AnalyticsWorkItems -Project $Project `
+    -Filter ((New-TypeFilter ($script:StoryTypes + @('Bug'))) + " and (StateCategory eq 'InProgress' or StateCategory eq 'Resolved' or (StateCategory eq 'Completed' and CompletedDate ge $(Get-UtcCutoff $days))) and Iteration/IterationPath eq '$root'") `
+    -Select "WorkItemId,Title,WorkItemType,State,StateCategory" -Expand "Area(`$select=AreaPath)"
+  $items = @($rows | ForEach-Object { New-WorkItemRow $Project $_ "$($_.State) at the root iteration" })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every started or recently finished Story and Bug has an iteration" `
+    -Singular "started or finished item has no iteration" -Plural "started or finished items have no iteration" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK780_ParentsWithEveryChildRemovedAreNotLeftOpen {
+  # An open Epic, Feature or Story whose children are all Removed has nothing left to deliver:
+  # close or remove it, or give it new children. Parents with any child not Removed are
+  # WRK120, WRK220 and WRK320's business.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $removed = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + " and " + (Get-RemovedFilter) + " and ParentWorkItemId ne null") -Select "WorkItemId,ParentWorkItemId"
+  $removedCount = @{}
+  foreach ($r in $removed) { $k = [int]$r.ParentWorkItemId; $removedCount[$k] = 1 + [int]$removedCount[$k] }
+  $pairs = Get-ParentChildPairs -Project $Project
+  $live = @{}
+  foreach ($c in $pairs.Children) { $live[[int]$c.ParentWorkItemId] = $true }
+  $types = @('Epic', 'Feature') + $script:StoryTypes
+  $items = @(foreach ($k in $removedCount.Keys) {
+    if ($live.ContainsKey($k)) { continue }
+    $p = $pairs.Parents[$k]
+    if ($null -eq $p -or $types -notcontains [string]$p.WorkItemType -or $p.StateCategory -eq 'Completed') { continue }
+    New-ParentItem $Project $p ("{0} with all {1} Removed" -f $p.State, (Format-Count $removedCount[$k] 'child' 'children'))
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No open parent has only Removed children" `
+    -Singular "open parent has only Removed children" -Plural "open parents have only Removed children" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK787_ItemsJoinASprintOnlyAtSprintPlanning {
+  # No Story, Bug or Task was put in a sprint earlier than PlanningLeadDays (setting, 1) before
+  # it starts: the sprint is planned at Sprint Planning, not filled ahead. Looks at sprints
+  # that started in the last CycleWindowDays (setting, 90) or are still to start, and reads
+  # WorkItemRevisions from the same window for any revision in the sprint dated before the
+  # cut-off; older history (and migrated history) is left alone. The revision-based form of WRK785.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $lead = [int](Get-Setting 'PlanningLeadDays' 1)
+  $lookback = [int](Get-Setting 'CycleWindowDays' 90)
+  $today = (Get-Date).ToUniversalTime().Date
+  $iterations = Get-AnalyticsEntity -Project $Project -Entity 'Iterations' -Select 'IterationSK,IterationPath,StartDate,EndDate'
+  $sprints = @($iterations | Where-Object { (Test-IsSprint $_) -and (ConvertTo-IterationDay $_.StartDate) -ge $today.AddDays(-$lookback) })
+  if ($sprints.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No sprint started in the last $lookback days or is still to start; nothing checked." -Note "No recent or upcoming sprints"
+    return
+  }
+  $bySk = @{}
+  foreach ($s in $sprints) { $bySk[[string]$s.IterationSK] = $s }
+  $types = $script:StoryTypes + @('Bug', 'Task')
+  $since = Get-UtcCutoff $lookback
+  $revs = New-Object System.Collections.Generic.List[object]
+  for ($i = 0; $i -lt $sprints.Count; $i += 20) {
+    $batch = $sprints[$i..([Math]::Min($i + 19, $sprints.Count - 1))]
+    $clauses = @($batch | ForEach-Object {
+      $cut = (ConvertTo-UtcInstant $_.StartDate).AddDays(-$lead).ToString("yyyy-MM-ddTHH:mm:ssZ")
+      "(IterationSK eq $($_.IterationSK) and ChangedDate lt $cut)"
+    })
+    $f = (New-TypeFilter $types) + " and ChangedDate ge $since and (" + ($clauses -join ' or ') + ")"
+    foreach ($r in (Get-AnalyticsEntity -Project $Project -Entity 'WorkItemRevisions' -Filter $f -Select 'WorkItemId,Revision,ChangedDate,IterationSK')) { $revs.Add($r) }
+  }
+  # The items as they are now, for the report rows.
+  $ids = @($revs | ForEach-Object { [int]$_.WorkItemId } | Select-Object -Unique)
+  $now = @{}
+  for ($i = 0; $i -lt $ids.Count; $i += 150) {
+    $batch = $ids[$i..([Math]::Min($i + 149, $ids.Count - 1))]
+    foreach ($r in (Get-AnalyticsWorkItems -Project $Project -Filter "WorkItemId in ($($batch -join ','))" -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)")) { $now[[int]$r.WorkItemId] = $r }
+  }
+  $items = @(foreach ($g in @($revs | Group-Object { "$($_.WorkItemId)|$($_.IterationSK)" })) {
+    $ordered = @($g.Group | Sort-Object { [int]$_.Revision })
+    $s = $bySk[[string]$ordered[0].IterationSK]
+    $start = ConvertTo-IterationDay $s.StartDate
+    $joined = ConvertTo-UtcInstant $ordered[0].ChangedDate
+    $ahead = [int]($start - $joined.Date).TotalDays
+    $w = $now[[int]$ordered[0].WorkItemId]
+    if ($null -eq $w) { continue }
+    New-WorkItemRow $Project $w ("Already in {0} on {1}, {2} before it started on {3}" -f $s.IterationPath, $joined.ToString('yyyy-MM-dd'), (Format-Count $ahead 'day'), $start.ToString('yyyy-MM-dd'))
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Nothing joined a sprint more than $(Format-Count $lead 'day') before it started ($($sprints.Count) sprints checked)" `
+    -Singular "item joined a sprint more than $(Format-Count $lead 'day') before it started" -Plural "items joined a sprint more than $(Format-Count $lead 'day') before it started" -Detail (Get-TypeCounts $items)
+}
+
+
+# ---- Backlog order: Features and dependencies (WRK797 to WRK798)
+
+function Rule_WRK797_StoryOrderFollowsFeatureOrder {
+  # No Story in the top StoryOrderDepth (setting, 10) of a team backlog has a parent Feature
+  # below position FeatureOrderDepth (setting, 5) in Feature order: Features are ordered first
+  # and drive the order of the Stories. Feature order is the Story team's Feature backlog
+  # (open Features in its areas, by Backlog Priority) when the parent is there, else every
+  # open Feature in the project. Stories without a Feature parent are WRK300's business.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $storyDepth = [int](Get-Setting 'StoryOrderDepth' 10)
+  $featureDepth = [int](Get-Setting 'FeatureOrderDepth' 5)
+  $field = Get-BacklogOrderField $Project
+  $featureRows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter 'Feature') + (Get-OpenFilter)) -Select "WorkItemId,Title,WorkItemType,State,$field" -Expand "Area(`$select=AreaPath)"
+  $features = @($featureRows | Sort-Object @{ Expression = { Get-OrderKey $_ $field } }, WorkItemId)
+  $globalRank = @{}
+  for ($i = 0; $i -lt $features.Count; $i++) { $globalRank[[int]$features[$i].WorkItemId] = $i + 1 }
+  $parentOf = @{}
+  foreach ($c in (Get-ParentChildPairs -Project $Project).Children) { $parentOf[[int]$c.WorkItemId] = [int]$c.ParentWorkItemId }
+  $areasOf = @{}
+  foreach ($t in (Get-TeamBacklogs $Project)) { $areasOf[$t.Team] = $t.Areas }
+  $seen = @{}
+  $checked = 0
+  $items = New-Object System.Collections.Generic.List[object]
+  foreach ($o in (Get-TeamBacklogOrders $Project)) {
+    $teamFeatures = @($features | Where-Object { $_.Area -and (Test-InTeamAreas $areasOf[$o.Team] ([string]$_.Area.AreaPath)) })
+    $teamRank = @{}
+    for ($i = 0; $i -lt $teamFeatures.Count; $i++) { $teamRank[[int]$teamFeatures[$i].WorkItemId] = $i + 1 }
+    $top = @($o.Items | Select-Object -First $storyDepth)
+    for ($i = 0; $i -lt $top.Count; $i++) {
+      $w = $top[$i]
+      $fid = $parentOf[[int]$w.WorkItemId]
+      if ($null -eq $fid -or -not $globalRank.ContainsKey([int]$fid)) { continue }
+      $checked++
+      if ($teamRank.ContainsKey([int]$fid)) { $rank = $teamRank[[int]$fid]; $where = "the $($o.Team) Feature backlog" }
+      else { $rank = $globalRank[[int]$fid]; $where = "the project's open Features" }
+      if ($rank -le $featureDepth -or $seen.ContainsKey([int]$w.WorkItemId)) { continue }
+      $seen[[int]$w.WorkItemId] = $true
+      $row = New-WorkItemRow $Project $w ("Position {0} on the {1} backlog; parent Feature {2} is at position {3} of {4}" -f ($i + 1), $o.Team, $fid, $rank, $where)
+      $row.ParentId = [int]$fid; $row.ParentType = 'Feature'
+      $items.Add($row)
+    }
+  }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every Story in the top $storyDepth of a team backlog is under a top-$featureDepth Feature ($checked checked)" `
+    -Singular "top Story sits under a Feature ranked below $featureDepth" -Plural "top Stories sit under Features ranked below $featureDepth" -Detail (Get-TypeCounts $items.ToArray())
+}
+
+function Rule_WRK798_PredecessorsRankAboveTheirSuccessors {
+  # Where an open Epic, Feature or Story has a Successor link to an open item on the same
+  # backlog level, the predecessor ranks higher in backlog order (Backlog Priority on Scrum,
+  # Stack Rank on Agile and CMMI) than its successor. Pairs across levels or with a closed end
+  # are left out. Links come from the Analytics WorkItemLinks entity; levels from the backlog
+  # configuration (Get-BacklogLevelMap). The backlog-order form of WRK713.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $field = Get-BacklogOrderField $Project
+  $levels = Get-BacklogLevelMap $Project
+  $taskLevel = if ($levels.ContainsKey('Task')) { [int]$levels['Task'] } else { 1 }
+  $types = @($levels.Keys | Where-Object { [int]$levels[$_] -gt $taskLevel })
+  $open = Get-OpenWorkItemMap $Project $types $field
+  $links = Get-WorkItemLinkRows -Project $Project -LinkTypes 'System.LinkTypes.Dependency-Forward' -OpenSource -Select 'SourceWorkItemId,TargetWorkItemId'
+  $checked = 0
+  $items = New-Object System.Collections.Generic.List[object]
+  foreach ($l in $links) {
+    $p = $open[[int]$l.SourceWorkItemId]; $s = $open[[int]$l.TargetWorkItemId]
+    if ($null -eq $p -or $null -eq $s) { continue }
+    if ([int]$levels[[string]$p.WorkItemType] -ne [int]$levels[[string]$s.WorkItemType]) { continue }
+    if ($null -eq $p.$field -and $null -eq $s.$field) { continue }
+    $checked++
+    if ((Get-OrderKey $s $field) -lt (Get-OrderKey $p $field)) {
+      $items.Add((New-WorkItemRow $Project $s ("Ranks above its predecessor {0} {1} ({2})" -f $p.WorkItemType, $p.WorkItemId, $field)))
+    }
+  }
+  $flat = @($items | Sort-Object Id -Unique)
+  Add-CountResult -Project $Project -RuleCode $code -Items $flat -PassNote "Every predecessor ranks above its successor ($checked same-level open pairs checked)" `
+    -Singular "successor ranks above its predecessor" -Plural "successors rank above their predecessors" -Detail (Get-TypeCounts $flat)
+}
+
+
+# ======== Fields, tags, titles and age (WRK870 to WRK925)
+
+# ---- Shared helpers for WRK870 to WRK925
+
+function Get-FieldDefinition([string]$Name) {
+  # The organization field (name, referenceName, type, isPicklist, picklistId) for a reference
+  # name or name, cached per run; $null when there is no such field.
+  if (-not $script:FieldDefinitionCache) { $script:FieldDefinitionCache = @{} }
+  $key = $Name.ToLowerInvariant()
+  if (-not $script:FieldDefinitionCache.ContainsKey($key)) {
+    $f = $null
+    try { $f = Invoke-AdoGet -Uri ($script:CoreBase + "_apis/wit/fields/$([uri]::EscapeDataString($Name))?api-version=$($script:ApiVersion)") }
+    catch { if ($_.Exception.Message -notlike 'HTTP 404*') { throw } }
+    $script:FieldDefinitionCache[$key] = $f
+  }
+  return $script:FieldDefinitionCache[$key]
+}
+
+function Get-FieldLabel([string]$Ref) {
+  # The display name of a field, or the reference name when it cannot be read.
+  $f = Get-FieldDefinition $Ref
+  if ($f -and $f.name) { return [string]$f.name }
+  return $Ref
+}
+
+function Test-FieldValueSet($Value) {
+  # True when a value from the work items REST API counts as filled in: text with something
+  # beyond tags and whitespace, an identity, a number (0 included) or a boolean.
+  if ($null -eq $Value) { return $false }
+  if ($Value -is [string]) { return (Test-HasText $Value) }
+  return $true
+}
+
+function Format-FieldValue($Value) {
+  # A REST field value as short text: an identity by its display name.
+  if ($null -eq $Value) { return "" }
+  if ($Value.PSObject -and $null -ne $Value.PSObject.Properties['displayName']) { return [string]$Value.displayName }
+  return [string]$Value
+}
+
+function Get-SettingObject([string]$Name) {
+  # An object setting (JSON object) as an ordered name -> value table; empty when absent.
+  $map = [ordered]@{}
+  $value = Get-Setting $Name
+  if ($null -eq $value -or $value -is [string]) { return $map }
+  foreach ($p in $value.PSObject.Properties) { $map[[string]$p.Name] = $p.Value }
+  return $map
+}
+
+function Get-RowTagNames($Row) {
+  # The tag names on an Analytics work item row read with $expand=Tags($select=TagName).
+  return @(@($Row.Tags) | Where-Object { $_ } | ForEach-Object { [string]$_.TagName } | Where-Object { $_ })
+}
+
+function Get-TagKey([string]$Tag) {
+  # A tag reduced for near-duplicate matching: lower case, no spaces, hyphens, underscores or
+  # dots, and no plural s, so "On-Hold", "on hold" and "OnHolds" share a key.
+  $k = $Tag.ToLowerInvariant() -replace '[\s\-_.]+', ''
+  if ($k.Length -gt 3 -and $k.EndsWith('s') -and -not $k.EndsWith('ss')) { $k = $k.Substring(0, $k.Length - 1) }
+  return $k
+}
+
+
+function Get-PiLengthDays($Project) {
+  # The length of a PI in days: PiLengthDays (setting) when given; otherwise the most common
+  # length of the dated iterations that hold sprints and run longer than SprintMaxDays but no
+  # more than 120 days (a year or release node above the sprints is not a PI); otherwise five
+  # sprints of the most common sprint length. Returns Days and Basis, which says where the
+  # figure came from.
+  $set = Get-Setting 'PiLengthDays'
+  if ($null -ne $set) { return [pscustomobject]@{ Days = [int]$set; Basis = "PiLengthDays" } }
+  $max = [int](Get-Setting 'SprintMaxDays' 21)
+  $nodes = @((Get-TreeNodes (Get-ClassificationTree $Project 'iteration')) | Where-Object { $_.Node.attributes -and $_.Node.attributes.startDate -and $_.Node.attributes.finishDate } | ForEach-Object {
+    [pscustomobject]@{ Path = $_.Path; IsLeaf = $_.IsLeaf; Days = [int]((ConvertTo-UtcDate $_.Node.attributes.finishDate) - (ConvertTo-UtcDate $_.Node.attributes.startDate)).TotalDays + 1 }
+  })
+  $sprints = @($nodes | Where-Object { $_.IsLeaf -and $_.Days -le $max })
+  $pis = @($nodes | Where-Object {
+    $n = $_
+    -not $n.IsLeaf -and $n.Days -gt $max -and $n.Days -le 120 -and @($sprints | Where-Object { $_.Path.StartsWith("$($n.Path)") }).Count -gt 0
+  })
+  if ($pis.Count -gt 0) { return [pscustomobject]@{ Days = [int](Get-Norm ($pis | ForEach-Object { $_.Days })); Basis = "the PI iterations" } }
+  $sprint = if ($sprints.Count -gt 0) { [int](Get-Norm ($sprints | ForEach-Object { $_.Days })) } else { $max }
+  return [pscustomobject]@{ Days = 5 * $sprint; Basis = "five $sprint-day sprints" }
+}
+
+function Get-LastEndedSprints($Project) {
+  # The sprints that ended most recently before today: every sprint sharing the latest end
+  # date, so per-team sprint trees each give theirs.
+  $today = (Get-Date).ToUniversalTime().Date
+  $ended = @(Get-SprintCalendar $Project | Where-Object { $_.End -lt $today })
+  if ($ended.Count -eq 0) { return @() }
+  $last = ($ended | Sort-Object End | Select-Object -Last 1).End
+  return @($ended | Where-Object { $_.End -eq $last })
+}
+
+
+# ---- State and fields (WRK870 to WRK895)
+
+function Rule_WRK870_EpicsAndFeaturesHaveBusinessValue {
+  # Every open item of the ValueFieldTypes (setting, Epic and Feature) carries a value in each
+  # of the ValueFields (setting; Analytics columns, BusinessValue by default, TimeCriticality
+  # too where WSJF is used), so the portfolio can be ordered by value. Opposite of WRK185 and
+  # WRK285; turn on whichever matches where the client keeps value.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $types = @(Get-SettingList 'ValueFieldTypes' @('Epic', 'Feature'))
+  $fields = @(Get-SettingList 'ValueFields' @('BusinessValue'))
+  $missing = "(" + (($fields | ForEach-Object { "$_ eq null" }) -join ' or ') + ")"
+  try {
+    $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $types) + (Get-OpenFilter) + " and $missing") `
+      -Select ("WorkItemId,Title,WorkItemType,State," + ($fields -join ',')) -Expand "Area(`$select=AreaPath)"
+  } catch {
+    if ($_.Exception.Message -match 'HTTP 400') {
+      Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "One of $($fields -join ', ') is not an Analytics column here; nothing checked." -Note "$($fields -join ', ') not in Analytics"
+      return
+    }
+    throw
+  }
+  $items = @($rows | ForEach-Object { $w = $_; New-WorkItemRow $Project $w ("No " + ((@($fields | Where-Object { $null -eq $w.$_ })) -join ' or ')) })
+  $label = $fields -join ' and '
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every open $($types -join ' and ') carries $label" `
+    -Singular "open item has no $label" -Plural "open items have no $label" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK880_TypeOfWorkIsSet {
+  # Every open Epic, Feature and Story carries a Type of Work (TypeOfWorkField setting, a
+  # reference name; Custom.TypeOfWork by default), so the mix of work can be reported without
+  # tags. A type without the field is skipped; WRK882 is the general form.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $ref = [string](Get-Setting 'TypeOfWorkField' 'Custom.TypeOfWork')
+  $types = @('Epic', 'Feature') + $script:StoryTypes
+  $withField = @($types | Where-Object { @(Get-WorkItemTypeFieldNames $Project $_) -contains $ref })
+  if ($withField.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No Epic, Feature or Story type here has the field $ref; nothing checked." -Note "No $ref field on these types"
+    return
+  }
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $withField) + (Get-OpenFilter)) -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $values = @{}
+  if ($rows.Count -gt 0) { $values = Get-WorkItemFields -Ids @($rows | ForEach-Object { [int]$_.WorkItemId }) -Fields @($ref) }
+  $label = Get-FieldLabel $ref
+  $items = @($rows | Where-Object { $f = $values[[int]$_.WorkItemId]; -not ($f -and (Test-FieldValueSet $f.$ref)) } | ForEach-Object { New-WorkItemRow $Project $_ "No $label" })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every open $($withField -join ', ') has $label set ($($rows.Count) checked)" `
+    -Singular "open item has no $label" -Plural "open items have no $label" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK882_RequiredFieldsAreSetByState {
+  # Every field in RequiredFields (setting, an object of field reference name to the types it
+  # applies to and the state from which it is required) is filled in on the open items of those
+  # types, in that state or any later one in the type's workflow. A value that is just a string
+  # names the types and the field is required in every open state. WRK880 is one such field.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $specs = Get-SettingObject 'RequiredFields'
+  if ($specs.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No RequiredFields setting; nothing checked." -Note "No RequiredFields setting"
+    return
+  }
+  # Normalise each entry to Field, Types and FromState.
+  $rules = @(foreach ($ref in $specs.Keys) {
+    $v = $specs[$ref]
+    $typesText = ""; $from = ""
+    if ($v -is [string]) { $typesText = $v }
+    else {
+      if ($null -ne $v.PSObject.Properties['Types']) { $typesText = [string]$v.Types }
+      if ($null -ne $v.PSObject.Properties['FromState']) { $from = ([string]$v.FromState).Trim() }
+    }
+    $ts = @($typesText -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    [pscustomobject]@{ Field = $ref; Types = $ts; FromState = $from }
+  })
+  $allTypes = @($rules | ForEach-Object { $_.Types } | Select-Object -Unique)
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $allTypes) + (Get-OpenFilter)) -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $notes = New-Object System.Collections.Generic.List[string]
+  # For each rule and type, the states in which the field is required (null: every open state).
+  $inScope = @{}
+  foreach ($r in $rules) {
+    foreach ($t in $r.Types) {
+      if (@(Get-WorkItemTypeFieldNames $Project $t) -notcontains $r.Field) { $notes.Add("$($r.Field) is not on $t"); continue }
+      $states = $null
+      if ($r.FromState) {
+        $all = @(Get-ProjectTypeStates $Project $t)
+        $names = @($all | ForEach-Object { [string]$_.name })
+        $at = [array]::IndexOf(@($names | ForEach-Object { $_.ToLowerInvariant() }), $r.FromState.ToLowerInvariant())
+        if ($at -lt 0) { $notes.Add("$t has no state $($r.FromState)"); continue }
+        $states = @(for ($i = $at; $i -lt $all.Count; $i++) { if ([string]$all[$i].category -ne 'Removed') { [string]$all[$i].name } })
+      }
+      $inScope["$($r.Field)|$t"] = $states
+    }
+  }
+  $fields = @($rules | ForEach-Object { $_.Field } | Select-Object -Unique | Where-Object { $f = $_; @($inScope.Keys | Where-Object { $_ -like "$f|*" }).Count -gt 0 })
+  $candidates = @($rows | Where-Object { $w = $_; @($rules | Where-Object { $inScope.ContainsKey("$($_.Field)|$($w.WorkItemType)") }).Count -gt 0 })
+  $values = @{}
+  if ($candidates.Count -gt 0 -and $fields.Count -gt 0) { $values = Get-WorkItemFields -Ids @($candidates | ForEach-Object { [int]$_.WorkItemId }) -Fields $fields }
+  $checked = 0
+  $items = @(foreach ($w in $candidates) {
+    $f = $values[[int]$w.WorkItemId]
+    $missing = @(foreach ($r in $rules) {
+      $k = "$($r.Field)|$($w.WorkItemType)"
+      if (-not $inScope.ContainsKey($k)) { continue }
+      $states = $inScope[$k]
+      if ($null -ne $states -and $states -notcontains [string]$w.State) { continue }
+      $checked++
+      if (-not ($f -and (Test-FieldValueSet $f.($r.Field)))) { Get-FieldLabel $r.Field }
+    })
+    if ($missing.Count -gt 0) { New-WorkItemRow $Project $w ("$($w.State) with no " + ($missing -join ' or ')) }
+  })
+  $extra = if ($notes.Count -gt 0) { "; " + (($notes | Select-Object -Unique) -join '; ') } else { "" }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every required field is set ($checked field checks on $($candidates.Count) open items)$extra" `
+    -Singular "open item lacks a required field" -Plural "open items lack a required field" -Detail ((Get-TypeCounts $items) + $extra)
+}
+
+function Rule_WRK885_PicklistFieldsHoldOnlyTheAgreedValues {
+  # Every open item holds, in each picklist field, nothing or one of the agreed values: those
+  # in PicklistValues (setting, an object of field reference name to comma-separated values)
+  # or, for the fields in PicklistFields (setting) not given there, the field's own picklist.
+  # Values carried over by a migration that the picklist no longer offers are mapped or blanked.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $given = Get-SettingObject 'PicklistValues'
+  $allowed = [ordered]@{}
+  foreach ($ref in $given.Keys) {
+    $v = $given[$ref]
+    $allowed[$ref] = if ($v -is [string]) { @($v -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } else { @($v | ForEach-Object { [string]$_ }) }
+  }
+  $notes = New-Object System.Collections.Generic.List[string]
+  foreach ($name in (Get-SettingList 'PicklistFields' @())) {
+    if (@($allowed.Keys | Where-Object { $_ -ieq $name }).Count -gt 0) { continue }
+    $f = Get-FieldDefinition $name
+    if (-not $f) { $notes.Add("no field $name"); continue }
+    if (-not $f.isPicklist -or -not $f.picklistId) { $notes.Add("$name is not a picklist"); continue }
+    $list = Invoke-AdoGet -Uri ($script:CoreBase + "_apis/work/processes/lists/$($f.picklistId)?api-version=$($script:ApiVersion)")
+    $allowed[[string]$f.referenceName] = @($list.items | ForEach-Object { [string]$_ })
+  }
+  if ($allowed.Count -eq 0) {
+    $why = if ($notes.Count -gt 0) { " (" + ($notes -join '; ') + ")" } else { "" }
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No PicklistValues or PicklistFields setting to check$why; nothing checked." -Note "No PicklistValues or PicklistFields setting$why"
+    return
+  }
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + (Get-OpenFilter)) -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $text = Get-TextFieldValues $Project $rows @($allowed.Keys)
+  $items = @(foreach ($w in $rows) {
+    $bad = @(foreach ($ref in $allowed.Keys) {
+      if (-not (Test-TypeHasField $text ([string]$w.WorkItemType) $ref)) { continue }
+      $value = Get-FieldText $text $w $ref
+      if ([string]::IsNullOrWhiteSpace($value)) { continue }
+      if ($allowed[$ref] -cnotcontains $value) { "$(Get-FieldLabel $ref) is '$value'" }
+    })
+    if ($bad.Count -gt 0) { New-WorkItemRow $Project $w (($bad -join '; ') + ", not an agreed value") }
+  })
+  $byValue = (@($items | ForEach-Object { $_.Problem -replace ', not an agreed value$', '' }) | Group-Object | Sort-Object Count -Descending | Select-Object -First 5 | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ', '
+  $extra = if ($notes.Count -gt 0) { "; " + ($notes -join '; ') } else { "" }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every open item holds an agreed value in $(@($allowed.Keys) -join ', ') ($($rows.Count) checked)$extra" `
+    -Singular "open item holds a picklist value that is not agreed" -Plural "open items hold picklist values that are not agreed" -Detail ($byValue + $extra)
+}
+
+function Rule_WRK887_RetiredFieldsAreEmptyOnNewItems {
+  # No item created on or after RetiredFieldsSince (setting, yyyy-MM-dd, the cutover date) has
+  # anything in the RetiredFields (setting, reference names): the data that came over in the
+  # migration stays, new data goes in the new fields. CFG248 checks the fields are read-only.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $retired = @(Get-SettingList 'RetiredFields' @())
+  $since = [string](Get-Setting 'RetiredFieldsSince' '')
+  if ($retired.Count -eq 0 -or -not $since) {
+    $missing = @(); if ($retired.Count -eq 0) { $missing += 'RetiredFields' }; if (-not $since) { $missing += 'RetiredFieldsSince' }
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No $($missing -join ' or ') setting; nothing checked." -Note "No $($missing -join ' or ') setting"
+    return
+  }
+  $day = [datetime]::ParseExact($since, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + " and StateCategory ne 'Removed' and CreatedDate ge $($day.ToString('yyyy-MM-dd'))T00:00:00Z") `
+    -Select "WorkItemId,Title,WorkItemType,State,CreatedDate" -Expand "Area(`$select=AreaPath)"
+  $text = Get-TextFieldValues $Project $rows $retired
+  $fieldCounts = @{}
+  $items = @(foreach ($w in $rows) {
+    $f = $text.Values[[int]$w.WorkItemId]
+    if (-not $f) { continue }
+    $set = @(foreach ($ref in $retired) {
+      if (-not (Test-TypeHasField $text ([string]$w.WorkItemType) $ref)) { continue }
+      $v = $f.$ref
+      if (Test-FieldValueSet $v) { $fieldCounts[$ref] = 1 + [int]$fieldCounts[$ref]; "$ref = $(Format-FieldValue $v)" }
+    })
+    if ($set.Count -gt 0) { New-WorkItemRow $Project $w ("Created $(Format-Day $w.CreatedDate) with " + ($set -join '; ')) }
+  })
+  $byField = (@($fieldCounts.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key): $($_.Value)" })) -join ', '
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No item created since $since has a value in a retired field ($($rows.Count) checked)" `
+    -Singular "item created since $since has a value in a retired field" -Plural "items created since $since have a value in a retired field" -Detail $byField
+}
+
+function Rule_WRK890_TagsInUseAreOnTheApprovedList {
+  # Every tag on an open item is in ApprovedTags (setting, comma-separated; case is ignored):
+  # a tag nobody agreed is a field nobody designed. Empty skips the check. Tags come from the
+  # Analytics Tags navigation.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $approved = @(Get-SettingList 'ApprovedTags' @())
+  if ($approved.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No ApprovedTags setting; nothing checked." -Note "No ApprovedTags setting"
+    return
+  }
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + (Get-OpenFilter) + " and Tags/any()") `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath),Tags(`$select=TagName)"
+  $items = @(foreach ($w in $rows) {
+    $bad = @(Get-RowTagNames $w | Where-Object { -not (Test-NameInList $approved @($_)) })
+    if ($bad.Count -gt 0) { New-WorkItemRow $Project $w ("Tagged " + ($bad -join ', ') + ", not on the approved list") }
+  })
+  $tagCounts = @{}
+  foreach ($w in $rows) { foreach ($t in (Get-RowTagNames $w)) { if (-not (Test-NameInList $approved @($t))) { $tagCounts[$t] = 1 + [int]$tagCounts[$t] } } }
+  $detail = (@($tagCounts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 10 | ForEach-Object { "$($_.Key): $($_.Value)" })) -join ', '
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every tag on an open item is approved ($($rows.Count) tagged items checked)" `
+    -Singular "open item carries a tag that is not approved" -Plural "open items carry tags that are not approved" -Detail $detail
+}
+
+function Rule_WRK892_NoTagsOnNewItems {
+  # No item created on or after TagCutoverDate (setting, yyyy-MM-dd) carries a tag, apart from
+  # those in ApprovedTags (setting): tags are not relied on, and anything that needs a report
+  # becomes a field. Tightens WRK890. Empty date skips the check.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $since = [string](Get-Setting 'TagCutoverDate' '')
+  if (-not $since) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No TagCutoverDate setting; nothing checked." -Note "No TagCutoverDate setting"
+    return
+  }
+  $approved = @(Get-SettingList 'ApprovedTags' @())
+  $day = [datetime]::ParseExact($since, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + " and StateCategory ne 'Removed' and CreatedDate ge $($day.ToString('yyyy-MM-dd'))T00:00:00Z and Tags/any()") `
+    -Select "WorkItemId,Title,WorkItemType,State,CreatedDate" -Expand "Area(`$select=AreaPath),Tags(`$select=TagName)"
+  $tagCounts = @{}
+  $items = @(foreach ($w in $rows) {
+    $bad = @(Get-RowTagNames $w | Where-Object { -not (Test-NameInList $approved @($_)) })
+    foreach ($t in $bad) { $tagCounts[$t] = 1 + [int]$tagCounts[$t] }
+    if ($bad.Count -gt 0) { New-WorkItemRow $Project $w ("Created $(Format-Day $w.CreatedDate), tagged " + ($bad -join ', ')) }
+  })
+  $detail = (@($tagCounts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 10 | ForEach-Object { "$($_.Key): $($_.Value)" })) -join ', '
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No item created since $since carries a tag" `
+    -Singular "item created since $since carries a tag" -Plural "items created since $since carry tags" -Detail $detail
+}
+
+function Rule_WRK893_TagsStayFewAndDistinct {
+  # The distinct tags on the project's items (any state but Removed) number no more than
+  # TagMaxDistinct (setting, 25), and no two differ only by case, a plural s, a space, a hyphen
+  # or an underscore: the measure of a migrated tag cloud being cleaned up. Lists each set of
+  # near-duplicates, plus the count when it is over the limit.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $max = [int](Get-Setting 'TagMaxDistinct' 25)
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter "StateCategory ne 'Removed' and Tags/any()" -Select "WorkItemId" -Expand "Tags(`$select=TagName)"
+  $uses = @{}
+  foreach ($w in $rows) { foreach ($t in (Get-RowTagNames $w)) { $uses[$t] = 1 + [int]$uses[$t] } }
+  # Group case-sensitively first: Analytics may hand back "bug" and "Bug" as one tag or two.
+  $groups = @{}
+  foreach ($t in $uses.Keys) {
+    $k = Get-TagKey $t
+    if (-not $groups.ContainsKey($k)) { $groups[$k] = New-Object System.Collections.Generic.List[string] }
+    $groups[$k].Add($t)
+  }
+  $items = New-Object System.Collections.Generic.List[object]
+  foreach ($k in ($groups.Keys | Sort-Object)) {
+    $names = @($groups[$k] | Sort-Object)
+    if ($names.Count -lt 2) { continue }
+    $items.Add((New-NamedItem 'Tag' ($names -join ' / ') ("Near-duplicates: " + (($names | ForEach-Object { "$_ ($($uses[$_]))" }) -join ', '))))
+  }
+  $distinct = $uses.Count
+  $over = $distinct -gt $max
+  if ($over) { $items.Insert(0, (New-NamedItem 'Tag' "$distinct distinct tags" "$distinct distinct tags in use, limit $max")) }
+  if ($items.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "$distinct distinct tags in use, within $max, and no near-duplicates." -Note "$distinct distinct tags, within $max, none near-duplicate"
+    return
+  }
+  $dupes = @($items | Where-Object { $_.Problem -like 'Near-duplicates*' }).Count
+  $parts = @()
+  if ($over) { $parts += "$distinct distinct tags, limit $max" } else { $parts += "$distinct distinct tags" }
+  if ($dupes -gt 0) { $parts += (Format-Count $dupes 'set of near-duplicates' 'sets of near-duplicates') }
+  $top = (@($uses.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5 | ForEach-Object { "$($_.Key): $($_.Value)" })) -join ', '
+  Add-Result -Project $Project -Rule $code -Status $script:StatusWarning -Description (($parts -join '; ') + " (most used: $top).") -Note ($parts -join '; ') -Items $items.ToArray()
+}
+
+function Rule_WRK895_WorkIsDiscussedOnTheItem {
+  # The share of the Stories (and Bugs when they are requirements) closed in the sprint that
+  # ended last with at least one Discussion comment: conversations about the work go on the
+  # work item, not in instant messages. Informational; a warning only when the share is below
+  # DiscussionMinPercent (setting, none). Comment counts come from the work items REST API.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $sprints = @(Get-LastEndedSprints $Project)
+  if ($sprints.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No sprint has ended yet; nothing checked." -Note "No ended sprint"
+    return
+  }
+  $paths = "(" + (($sprints | ForEach-Object { "Iteration/IterationPath eq '$(ConvertTo-ODataString $_.Path)'" }) -join ' or ') + ")"
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter (Get-RequirementTypes)) + " and StateCategory eq 'Completed' and $paths") `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath),Iteration(`$select=IterationPath)"
+  $names = ($sprints | ForEach-Object { $_.Name } | Select-Object -Unique) -join ', '
+  if ($rows.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No Stories closed in $names; nothing checked." -Note "No Stories closed in $names"
+    return
+  }
+  $counts = Get-WorkItemFields -Ids @($rows | ForEach-Object { [int]$_.WorkItemId }) -Fields @('System.CommentCount')
+  $silent = @($rows | Where-Object { $f = $counts[[int]$_.WorkItemId]; -not ($f -and [int]$f.'System.CommentCount' -gt 0) })
+  $discussed = $rows.Count - $silent.Count
+  $share = [math]::Round(100.0 * $discussed / $rows.Count)
+  $summary = "$discussed of $($rows.Count) Stories closed in $names ($share%) have a Discussion comment"
+  $min = Get-Setting 'DiscussionMinPercent'
+  if ($null -ne $min -and $share -lt [double]$min) {
+    $items = @($silent | ForEach-Object { New-WorkItemRow $Project $_ "Closed in $($_.Iteration.IterationPath) with no Discussion comment" })
+    Add-Result -Project $Project -Rule $code -Status $script:StatusWarning -Description "$summary, below $min%." -Note "$share% of closed Stories discussed, below $min%" -Items $items
+    return
+  }
+  Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "$summary." -Note "$share% of Stories closed in $names discussed ($discussed of $($rows.Count))"
+}
+
+
+# ---- Flow and staleness (WRK902 to WRK925)
+
+function Rule_WRK902_TheBoardIsKeptCurrentDuringTheSprint {
+  # For each sprint that ended in the last CycleWindowDays (setting, 90) and each team, the
+  # share of the state changes on its Stories, Bugs and Tasks that landed in the sprint's last
+  # BoardCatchupDays (setting, 2) stays at or below BoardCatchupMaxPercent (setting, 40): a
+  # board brought up to date two days before the end was not the plan anyone worked from.
+  # Reads revisions; a state change is a new State Change Date, creation left out. Teams with
+  # fewer than 10 changes in a sprint are not judged.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $lookback = [int](Get-Setting 'CycleWindowDays' 90)
+  $tail = [int](Get-Setting 'BoardCatchupDays' 2)
+  $max = [double](Get-Setting 'BoardCatchupMaxPercent' 40)
+  $today = (Get-Date).ToUniversalTime().Date
+  $sprints = @(Get-SprintCalendar $Project | Where-Object { $_.End -lt $today -and $_.End -ge $today.AddDays(-$lookback) })
+  if ($sprints.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No sprint ended in the last $lookback days; nothing checked." -Note "No sprint ended in the last $lookback days"
+    return
+  }
+  $teams = Get-TeamBacklogs $Project
+  $types = @(Get-RequirementTypes) + @('Task')
+  $items = New-Object System.Collections.Generic.List[object]
+  $parts = @()
+  $totalChanges = 0
+  foreach ($s in $sprints) {
+    $sk = Get-IterationSK $Project $s.Path
+    if (-not $sk) { continue }
+    # The date keys are calendar days in the organization's time zone, so no UTC shifting.
+    $startSK = [int]$s.Start.ToString('yyyyMMdd')
+    $endSK = [int]$s.End.ToString('yyyyMMdd')
+    $lateSK = [int]$s.End.AddDays(1 - $tail).ToString('yyyyMMdd')
+    $revs = Get-AnalyticsEntity -Project $Project -Entity 'WorkItemRevisions' `
+      -Filter ((New-TypeFilter $types) + " and IterationSK eq $sk and StateChangeDateSK ge $startSK and StateChangeDateSK le $endSK") `
+      -Select 'WorkItemId,StateChangeDateSK,StateChangeDate,CreatedDate' -Expand "Area(`$select=AreaPath)"
+    $seen = @{}
+    $byTeam = @{}
+    foreach ($r in $revs) {
+      if ([string]$r.StateChangeDate -eq [string]$r.CreatedDate) { continue }
+      $key = "$($r.WorkItemId)|$($r.StateChangeDate)"
+      if ($seen.ContainsKey($key)) { continue }
+      $seen[$key] = $true
+      $area = if ($r.Area) { [string]$r.Area.AreaPath } else { "" }
+      $team = Get-AreaTeamName $teams $area
+      if (-not $team) { $team = '(no team)' }
+      if (-not $byTeam.ContainsKey($team)) { $byTeam[$team] = @{ All = 0; Late = 0 } }
+      $byTeam[$team].All++
+      if ([int]$r.StateChangeDateSK -ge $lateSK) { $byTeam[$team].Late++ }
+    }
+    foreach ($team in ($byTeam.Keys | Sort-Object)) {
+      $c = $byTeam[$team]
+      $totalChanges += $c.All
+      if ($c.All -lt 10) { continue }
+      $share = [math]::Round(100.0 * $c.Late / $c.All)
+      if ($share -gt $max) {
+        $items.Add((New-NamedItem 'Sprint' "$($s.Name), $team" ("{0} of {1} state changes ({2}%) in the last {3} days, limit {4}%" -f $c.Late, $c.All, $share, $tail, $max)))
+      }
+      $parts += "$($s.Name) $($team): $share% of $($c.All)"
+    }
+  }
+  if ($parts.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "Too few state changes to judge in the $(Format-Count $sprints.Count 'sprint') that ended in the last $lookback days ($totalChanges changes)." -Note "Too few state changes to judge"
+    return
+  }
+  if ($items.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass `
+      -Description "No team made more than $max% of a sprint's state changes in its last $tail days ($($parts -join '; '))." `
+      -Note "Boards kept current: at most $max% of state changes in the last $tail days ($(Format-Count $parts.Count 'sprint and team' 'sprints and teams') checked)"
+    return
+  }
+  Add-Result -Project $Project -Rule $code -Status $script:StatusWarning `
+    -Description ("{0} made more than {1}% of their state changes in the sprint's last {2} days ({3})." -f (Format-Count $items.Count 'sprint and team' 'sprints and teams'), $max, $tail, ($parts -join '; ')) `
+    -Note ("{0} caught the board up in the last {1} days" -f (Format-Count $items.Count 'sprint and team' 'sprints and teams'), $tail) -Items $items.ToArray()
+}
+
+function Rule_WRK910_NoUnrefinedNewItemsOlderThanAPi {
+  # No open Feature, Story or Bug still sits in the first state (the Proposed category, short
+  # of the ReadyState) more than a PI after it was created: if nobody refined it in a whole PI,
+  # nobody needs it. The PI is PiLengthDays (setting), else the length of the PI iterations
+  # above the sprints, else five sprints.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $pi = Get-PiLengthDays $Project
+  $ready = Get-ReadyState
+  $notReady = if ($ready) { " and State ne '$(ConvertTo-ODataString $ready)'" } else { "" }
+  $types = @('Feature') + (Get-RequirementTypes)
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $types) + " and StateCategory eq 'Proposed'$notReady and CreatedDate lt $(Get-UtcCutoff $pi.Days)") `
+    -Select "WorkItemId,Title,WorkItemType,State,CreatedDate" -Expand "Area(`$select=AreaPath)"
+  $items = @($rows | ForEach-Object { New-WorkItemRow $Project $_ "$($_.State) since it was created on $(Format-Day $_.CreatedDate)" })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No unrefined item is older than a PI ($($pi.Days) days, from $($pi.Basis))" `
+    -Singular "unrefined item is older than a PI ($($pi.Days) days)" -Plural "unrefined items are older than a PI ($($pi.Days) days)" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK915_TeamBacklogsDoNotHoldTooManyOpenItems {
+  # Every team backlog holds no more than BacklogMaxItems (setting, 100) open Stories (and Bugs
+  # when they are requirements), sprint items included: a backlog of 400 is a filing cabinet,
+  # and nobody orders a filing cabinet. Teams whose backlog items level is off are left out.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $max = [int](Get-Setting 'BacklogMaxItems' 100)
+  $orders = Get-TeamBacklogOrders $Project   # assigned, not wrapped: @() would nest the array
+  $sizes = @($orders | ForEach-Object { "$($_.Team): $(@($_.Items).Count)" })
+  $items = @($orders | Where-Object { @($_.Items).Count -gt $max } | ForEach-Object {
+    New-NamedItem 'Team' $_.Team ("{0} open items on the backlog, limit {1}" -f @($_.Items).Count, $max)
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No team backlog holds more than $max open items ($($sizes -join ', '))" `
+    -Singular "team backlog holds more than $max open items" -Plural "team backlogs hold more than $max open items" -Detail ($sizes -join ', ')
+}
+
+function Rule_WRK920_NoDuplicateTitles {
+  # No two open items of the same type in the same area share a title (ignoring case, spacing
+  # and trailing punctuation): one is a copy, and work tracked twice is counted twice. Tasks
+  # are left out, since "Testing" under two Stories is two pieces of work.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $types = @('Epic', 'Feature') + $script:StoryTypes + @('Bug')
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $types) + (Get-OpenFilter)) -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $groups = @($rows | Group-Object {
+      $area = if ($_.Area) { [string]$_.Area.AreaPath } else { "" }
+      $t = (([string]$_.Title).ToLowerInvariant() -replace '\s+', ' ').Trim().TrimEnd('.', '!', '?', ' ')
+      "$($_.WorkItemType)|$area|$t"
+    } | Where-Object { $_.Count -gt 1 -and ($_.Name -split '\|', 3)[2] })
+  $items = New-Object System.Collections.Generic.List[object]
+  foreach ($g in $groups) {
+    $ids = @($g.Group | ForEach-Object { [int]$_.WorkItemId } | Sort-Object)
+    foreach ($w in $g.Group) {
+      $others = @($ids | Where-Object { $_ -ne [int]$w.WorkItemId })
+      $items.Add((New-WorkItemRow $Project $w ("Same title as {0} {1}" -f $w.WorkItemType, ($others -join ', '))))
+    }
+  }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No duplicate titles among $($rows.Count) open items" `
+    -Singular "open item shares its title with another of its type in its area" -Plural "open items share their title with another of their type in their area" `
+    -Detail ("{0}; {1}" -f (Format-Count $groups.Count 'title' 'titles'), (Get-TypeCounts $items.ToArray()))
+}
+
+function Rule_WRK922_TitlesDoNotNameASprint {
+  # No open item's title names a sprint: one of the sprint names in the iteration tree, or a
+  # match for SprintTitlePattern (setting; by default "Sprint" and a number, Sprint 148). A
+  # title is not an iteration, and a sprint in the title is how pre-bucketing hides from WRK785.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $pattern = [string](Get-Setting 'SprintTitlePattern' '(?i)\bsprint\s*#?\s*\d+\b')
+  $names = @(Get-SprintCalendar $Project | ForEach-Object { $_.Name } | Where-Object { $_ } | Select-Object -Unique | Sort-Object Length -Descending)
+  $alts = @($names | ForEach-Object { '(?<!\w)' + [regex]::Escape($_) + '(?!\w)' })
+  $nameRegex = if ($alts.Count -gt 0) { New-Object System.Text.RegularExpressions.Regex (($alts -join '|'), 'IgnoreCase') } else { $null }
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + (Get-OpenFilter)) -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $items = @(foreach ($w in $rows) {
+    $t = [string]$w.Title
+    $m = $null
+    if ($nameRegex) { $nm = $nameRegex.Match($t); if ($nm.Success) { $m = $nm.Value } }
+    if (-not $m) { $pm = [regex]::Match($t, $pattern); if ($pm.Success) { $m = $pm.Value } }
+    if ($m) { New-WorkItemRow $Project $w "Title names a sprint ($m)" }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No open title names a sprint ($($rows.Count) checked)" `
+    -Singular "open item's title names a sprint" -Plural "open items' titles name a sprint" -Detail (Get-TypeCounts $items)
+}
+
+function Rule_WRK925_OpenItemsAreNotPastTheirTargetDate {
+  # No open item has a Target Date that has passed: Target Date is optional and kept for hard
+  # deadlines (WRK923 sends the dates out of titles to it), so a passed one is either a missed
+  # deadline or a stale date. Where the process has no Target Date, nothing is checked.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $today = (Get-Date).ToUniversalTime().Date
+  try {
+    $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:HierarchyTypes) + (Get-OpenFilter) + " and TargetDate ne null and TargetDate lt $($today.AddDays(1).ToString('yyyy-MM-dd'))T00:00:00Z") `
+      -Select "WorkItemId,Title,WorkItemType,State,TargetDate" -Expand "Area(`$select=AreaPath)"
+  } catch {
+    if ($_.Exception.Message -match 'HTTP 400') {
+      Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "Target Date is not an Analytics column here; nothing checked." -Note "No Target Date field"
+      return
+    }
+    throw
+  }
+  # Target Date is a calendar day stored as a midnight in the organization's time zone.
+  $items = @($rows | Where-Object { (ConvertTo-IterationDay $_.TargetDate) -lt $today } | ForEach-Object {
+    $day = ConvertTo-IterationDay $_.TargetDate
+    New-WorkItemRow $Project $_ ("Target Date {0}, {1} days ago" -f $day.ToString('yyyy-MM-dd'), [int]($today - $day).TotalDays)
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No open item is past its Target Date" `
+    -Singular "open item is past its Target Date" -Plural "open items are past their Target Date" -Detail (Get-TypeCounts $items)
+}
+
+
+# ======== Sprint flow, boards and impediments (WRK930 to WRK992)
+
+# ---- Shared helpers for the sprint, board and impediment rules (WRK930 to WRK992)
+
+function Get-TeamIterationList($Project, $Team) {
+  # The sprints a team has selected (teamsettings iterations), with id, name, path, dates and
+  # timeFrame (past, current, future), sorted by start. Cached per team. Read without
+  # $timeframe, since the service refuses timeframe=future and 404s timeframe=current when
+  # no sprint contains today.
+  if (-not $script:TeamIterationCache) { $script:TeamIterationCache = @{} }
+  $key = "$($Project.id)|$($Team.id)"
+  if (-not $script:TeamIterationCache.ContainsKey($key)) {
+    $rows = Invoke-AdoGet -Uri ($script:CoreBase + "$($Project.id)/$($Team.id)/_apis/work/teamsettings/iterations?api-version=$($script:ApiVersion)") -AllPages
+    $list = @(foreach ($r in @($rows)) {
+      if (-not $r -or -not $r.id) { continue }
+      $a = $r.attributes
+      $start = $null; $end = $null
+      if ($a -and $a.startDate) { $start = ConvertTo-UtcDate ([string]$a.startDate) }
+      if ($a -and $a.finishDate) { $end = ConvertTo-UtcDate ([string]$a.finishDate) }
+      [pscustomobject]@{ Id = [string]$r.id; Name = [string]$r.name; Path = [string]$r.path; Start = $start; End = $end; TimeFrame = if ($a) { [string]$a.timeFrame } else { "" } }
+    })
+    $script:TeamIterationCache[$key] = @($list | Sort-Object @{ Expression = { if ($_.Start) { $_.Start } else { [datetime]::MaxValue } } })
+  }
+  return ,$script:TeamIterationCache[$key]
+}
+
+function Get-TeamSprintPair($Project, $Team) {
+  # A team's current sprint and the next one after it ($null where there is none).
+  $its = Get-TeamIterationList $Project $Team
+  $current = @($its | Where-Object { $_.TimeFrame -ieq 'current' }) | Select-Object -First 1
+  $next = @($its | Where-Object { $_.TimeFrame -ieq 'future' }) | Select-Object -First 1
+  return [pscustomobject]@{ Current = $current; Next = $next }
+}
+
+function Get-RecentSprints($Project) {
+  # Sprints from the iteration tree that are running today or ended in the last
+  # CycleWindowDays (setting, 90), oldest first.
+  $lookback = [int](Get-Setting 'CycleWindowDays' 90)
+  $today = (Get-Date).ToUniversalTime().Date
+  return @(Get-SprintCalendar $Project | Where-Object { $_.Start -le $today -and $_.End -ge $today.AddDays(-$lookback) })
+}
+
+function Get-SprintMembership($Project, $Sprint) {
+  # For one sprint: every Story (and Bug when BugsAreRequirements) that was in it between
+  # its first and last day, from the revisions whose iteration is the sprint. Each item says
+  # whether it was in the sprint at the end of day one (Planned), came in later (Added), and
+  # whether it was still there at the end of the sprint, or today for a running one (AtEnd).
+  # Days are Analytics date keys, which are in the organization's time zone. A revision in a
+  # Removed state does not count as being in the sprint. Cached per sprint path.
+  if (-not $script:SprintMembershipCache) { $script:SprintMembershipCache = @{} }
+  $key = "$($Project.id)|$($Sprint.Path)"
+  if ($script:SprintMembershipCache.ContainsKey($key)) { return ,$script:SprintMembershipCache[$key] }
+  $out = New-Object System.Collections.Generic.List[object]
+  $sk = Get-IterationSK $Project $Sprint.Path
+  if ($sk) {
+    $today = (Get-Date).ToUniversalTime().Date
+    $startSK = [int]$Sprint.Start.ToString('yyyyMMdd')
+    $last = if ($Sprint.End -lt $today) { $Sprint.End } else { $today }
+    $endSK = [int]$last.ToString('yyyyMMdd')
+    $revs = Get-AnalyticsEntity -Project $Project -Entity 'WorkItemRevisions' `
+      -Filter ((New-TypeFilter (Get-RequirementTypes)) + " and IterationSK eq $sk and StateCategory ne 'Removed' and ChangedDateSK le $endSK") `
+      -Select 'WorkItemId,Revision,ChangedDateSK,RevisedDateSK,Title,WorkItemType,State' -Expand "Area(`$select=AreaPath)"
+    $byItem = @{}
+    foreach ($r in $revs) {
+      $k = [int]$r.WorkItemId
+      if (-not $byItem.ContainsKey($k)) { $byItem[$k] = New-Object System.Collections.Generic.List[object] }
+      $byItem[$k].Add($r)
+    }
+    # In the sprint at the end of a day: a revision made on or before it and not superseded
+    # until a later day. The current revision has no RevisedDateSK, or one far in the future.
+    $inAt = {
+      param($history, [int]$day)
+      foreach ($h in $history) {
+        $revised = if ($null -eq $h.RevisedDateSK) { 99991231 } else { [int]$h.RevisedDateSK }
+        if ([int]$h.ChangedDateSK -le $day -and $revised -gt $day) { return $true }
+      }
+      return $false
+    }
+    foreach ($k in $byItem.Keys) {
+      $history = @($byItem[$k] | Sort-Object { [int]$_.Revision })
+      $planned = & $inAt $history $startSK
+      $added = $false
+      $addedSK = $null
+      if (-not $planned) {
+        $later = @($history | Where-Object { [int]$_.ChangedDateSK -gt $startSK -and [int]$_.ChangedDateSK -le $endSK })
+        if ($later.Count -gt 0) { $added = $true; $addedSK = [int]$later[0].ChangedDateSK }
+      }
+      if (-not $planned -and -not $added) { continue }
+      $atEnd = & $inAt $history $endSK
+      $leftSK = $null
+      if (-not $atEnd) {
+        $gone = @($history | Where-Object { $null -ne $_.RevisedDateSK -and [int]$_.RevisedDateSK -le $endSK } | Sort-Object { [int]$_.RevisedDateSK })
+        if ($gone.Count -gt 0) { $leftSK = [int]$gone[-1].RevisedDateSK }
+      }
+      $out.Add([pscustomobject]@{ Row = $history[-1]; Planned = $planned; Added = $added; AddedSK = $addedSK; AtEnd = $atEnd; LeftSK = $leftSK })
+    }
+  }
+  $script:SprintMembershipCache[$key] = $out.ToArray()
+  return ,$script:SprintMembershipCache[$key]
+}
+
+function Format-DateKey($Key) {
+  # 20261118 -> 2026-11-18
+  $s = [string]$Key
+  if ($s.Length -ne 8) { return $s }
+  return "$($s.Substring(0, 4))-$($s.Substring(4, 2))-$($s.Substring(6, 2))"
+}
+
+function Add-SprintShareResult {
+  # Shared ending for the per-sprint percentage rules: Pass with every sprint's figure in the
+  # note, or Warning listing the items of the sprints over the limit.
+  param($Project, [string]$RuleCode, [string[]]$Parts, $Items, [double]$Worst, [double]$Max, [string]$What)
+  $Items = @($Items | ForEach-Object { $_ })
+  if (@($Parts).Count -eq 0) {
+    Add-Result -Project $Project -Rule $RuleCode -Status $script:StatusPass -Description "No sprint with Stories ran in the window; nothing checked." -Note "No recent sprints with Stories"
+    return
+  }
+  $summary = $Parts -join '; '
+  if ($Items.Count -eq 0) {
+    Add-Result -Project $Project -Rule $RuleCode -Status $script:StatusPass -Description "$What within $Max% in every sprint: $summary." -Note "$What within $Max% ($summary)"
+    return
+  }
+  Add-Result -Project $Project -Rule $RuleCode -Status $script:StatusWarning -Description "$What above $Max% in at least one sprint: $summary." `
+    -Note "$What up to $Worst% of a sprint, limit $Max% ($summary)" -Items @($Items | Sort-Object Type, Id)
+}
+
+function Get-BoardColumnLimits($Project) {
+  # Every team's board columns with a WIP limit (itemLimit above 0), from the boards REST API:
+  # Team, Board, Column, Limit. Cached per project.
+  if (-not $script:BoardLimitCache) { $script:BoardLimitCache = @{} }
+  $key = [string]$Project.id
+  if (-not $script:BoardLimitCache.ContainsKey($key)) {
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($team in (Get-AdoTeams $Project)) {
+      $boards = Invoke-AdoGet -Uri ($script:CoreBase + "$($Project.id)/$($team.id)/_apis/work/boards?api-version=$($script:ApiVersion)") -AllPages
+      foreach ($b in @($boards)) {
+        if (-not $b -or -not $b.id) { continue }
+        $detail = Invoke-AdoGet -Uri ($script:CoreBase + "$($Project.id)/$($team.id)/_apis/work/boards/$($b.id)?api-version=$($script:ApiVersion)")
+        foreach ($c in @($detail.columns)) {
+          if ($c -and [int]$c.itemLimit -gt 0) {
+            $list.Add([pscustomobject]@{ Team = [string]$team.name; Board = [string]$b.name; Column = [string]$c.name; Limit = [int]$c.itemLimit })
+          }
+        }
+      }
+    }
+    $script:BoardLimitCache[$key] = $list.ToArray()
+  }
+  return ,$script:BoardLimitCache[$key]
+}
+
+function Test-ImpedimentType($Project, [string]$Code) {
+  # True when the project's process has the Impediment type (Scrum); otherwise records a
+  # Pass saying so and returns false.
+  if ($null -ne (Get-ProjectTypeStates $Project 'Impediment')) { return $true }
+  Add-Result -Project $Project -Rule $Code -Status $script:StatusPass -Description "The process has no Impediment type; nothing checked." -Note "No Impediment type in the process"
+  return $false
+}
+
+
+# ---- Sprint discipline (WRK930 to WRK960)
+
+function Rule_WRK930_UnplannedWorkPerSprint {
+  # The share of each sprint's Stories (and Bugs when they are requirements) that came into
+  # it after its first day stays at or below UnplannedMaxPercent (setting, 20). Looks at the
+  # running sprint and those that ended in the last CycleWindowDays (setting, 90); reads the
+  # revisions whose iteration is the sprint. Work that arrives mid-sprint is not in the plan.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $max = [double](Get-Setting 'UnplannedMaxPercent' 20)
+  $items = New-Object System.Collections.Generic.List[object]
+  $parts = @()
+  $worst = 0.0
+  foreach ($s in (Get-RecentSprints $Project)) {
+    $members = Get-SprintMembership $Project $s
+    if ($members.Count -eq 0) { continue }
+    $added = @($members | Where-Object { $_.Added })
+    $share = [math]::Round(100.0 * $added.Count / $members.Count)
+    if ($share -gt $worst) { $worst = $share }
+    $parts += "$($s.Name): $($added.Count) of $($members.Count) ($share%)"
+    if ($share -gt $max) {
+      foreach ($m in $added) { $items.Add((New-WorkItemRow $Project $m.Row "Added to $($s.Name) on $(Format-DateKey $m.AddedSK), after its first day $($s.Start.ToString('yyyy-MM-dd'))")) }
+    }
+  }
+  Add-SprintShareResult -Project $Project -RuleCode $code -Parts $parts -Items $items -Worst $worst -Max $max -What "Unplanned work"
+}
+
+function Rule_WRK935_SprintsAreNotOverloaded {
+  # Each team's current sprint holds no more than SprintMaxItems (setting, 20) Stories (and
+  # Bugs when they are requirements) from the team's areas; 69 items in a sprint is a backlog
+  # with a date on it. Reads each team's current sprint and areas through REST, the items
+  # through Analytics. Teams with no current sprint are skipped.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $max = [int](Get-Setting 'SprintMaxItems' 20)
+  $backlogs = @{}
+  foreach ($b in (Get-TeamBacklogs $Project)) { $backlogs[$b.Team] = $b }
+  $byPath = @{}
+  $items = New-Object System.Collections.Generic.List[object]
+  $parts = @()
+  $skipped = 0
+  foreach ($team in (Get-AdoTeams $Project)) {
+    $sprint = (Get-TeamSprintPair $Project $team).Current
+    if (-not $sprint -or -not $backlogs.ContainsKey([string]$team.name)) { $skipped++; continue }
+    if (-not $byPath.ContainsKey($sprint.Path)) {
+      $byPath[$sprint.Path] = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter (Get-RequirementTypes)) + " and StateCategory ne 'Removed' and Iteration/IterationPath eq '$(ConvertTo-ODataString $sprint.Path)'") `
+        -Select "WorkItemId,WorkItemType" -Expand "Area(`$select=AreaPath)"
+    }
+    $areas = $backlogs[[string]$team.name].Areas
+    $mine = @($byPath[$sprint.Path] | Where-Object { $_.Area -and (Test-InTeamAreas $areas ([string]$_.Area.AreaPath)) })
+    $parts += "$($team.name): $($mine.Count)"
+    if ($mine.Count -gt $max) {
+      $items.Add((New-NamedItem 'Team' ([string]$team.name) "$($mine.Count) Stories in $($sprint.Name), limit $max"))
+    }
+  }
+  $extra = if ($skipped -gt 0) { "; $(Format-Count $skipped 'team') without a current sprint" } else { "" }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No team's current sprint holds more than $max Stories ($($parts -join ', ')$extra)" `
+    -Singular "team's current sprint holds more than $max Stories" -Plural "teams' current sprints hold more than $max Stories" -Detail (($parts -join ', ') + $extra)
+}
+
+function Rule_WRK940_NothingRemovedFromASprintAfterItStarts {
+  # The share of each sprint's Stories (and Bugs when they are requirements) taken out of it
+  # after its first day, moved to another iteration or Removed before it ended, stays at or
+  # below SprintRemovedMaxPercent (setting, 10). Taking items out makes the plan match the
+  # outcome by construction. Same sprints and revisions as WRK930.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $max = [double](Get-Setting 'SprintRemovedMaxPercent' 10)
+  $items = New-Object System.Collections.Generic.List[object]
+  $parts = @()
+  $worst = 0.0
+  foreach ($s in (Get-RecentSprints $Project)) {
+    $members = Get-SprintMembership $Project $s
+    if ($members.Count -eq 0) { continue }
+    $removed = @($members | Where-Object { -not $_.AtEnd })
+    $share = [math]::Round(100.0 * $removed.Count / $members.Count)
+    if ($share -gt $worst) { $worst = $share }
+    $endSK = [int]$s.End.ToString('yyyyMMdd')
+    $lastDay = @($removed | Where-Object { $_.LeftSK -eq $endSK }).Count
+    $tail = if ($lastDay -gt 0) { ", $lastDay on the last day" } else { "" }
+    $parts += "$($s.Name): $($removed.Count) of $($members.Count) ($share%$tail)"
+    if ($share -gt $max) {
+      foreach ($m in $removed) {
+        $when = if ($m.LeftSK) { " on $(Format-DateKey $m.LeftSK)" } else { "" }
+        $items.Add((New-WorkItemRow $Project $m.Row "Taken out of $($s.Name)$when, after its first day $($s.Start.ToString('yyyy-MM-dd'))"))
+      }
+    }
+  }
+  Add-SprintShareResult -Project $Project -RuleCode $code -Parts $parts -Items $items -Worst $worst -Max $max -What "Items taken out"
+}
+
+function Rule_WRK948_SplitStoriesLinkToTheOriginal {
+  # A Story created in the last CycleWindowDays (setting, 90) whose title carries a split
+  # marker (SplitTitlePattern setting; by default "part 2" and up, a closing "(2)",
+  # continued, split, remainder, carry over) has a Related link to the Story it came from,
+  # so the history stays traceable. The original is any earlier Story with the same title
+  # stem (Get-TitleStem); with no such Story, a Related link to any Story will do.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $days = [int](Get-Setting 'CycleWindowDays' 90)
+  $cutoff = ConvertTo-UtcInstant (Get-UtcCutoff $days)
+  $all = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $script:StoryTypes) + " and StateCategory ne 'Removed'") `
+    -Select "WorkItemId,Title,WorkItemType,State,CreatedDate" -Expand "Area(`$select=AreaPath)"
+  $byStem = @{}
+  foreach ($w in $all) {
+    $stem = Get-TitleStem ([string]$w.Title)
+    if (-not $stem) { continue }
+    if (-not $byStem.ContainsKey($stem)) { $byStem[$stem] = New-Object System.Collections.Generic.List[object] }
+    $byStem[$stem].Add($w)
+  }
+  # Part 1 is the original and a follow-up is new work. Phase, step and wave numbers are
+  # planned stages, not splits (WRK949 looks at those), and a bare trailing number is too
+  # often a date or a room.
+  $markers = [string](Get-Setting 'SplitTitlePattern' '(?i)\b(part|pt)\s*#?([2-9]|\d{2,})\b|\(\s*([2-9]|\d{2,})\s*\)\s*$|\b(continued|cont\.|split|remainder|remaining|carry\s*over|carryover)\b')
+  $candidates = New-Object System.Collections.Generic.List[object]
+  foreach ($w in @($all | Where-Object { (ConvertTo-UtcInstant $_.CreatedDate) -ge $cutoff })) {
+    $title = [string]$w.Title
+    if ($title -notmatch $markers) { continue }
+    $stem = Get-TitleStem $title
+    if (-not $stem) { continue }
+    $created = ConvertTo-UtcInstant $w.CreatedDate
+    $earlier = @($byStem[$stem] | Where-Object { [int]$_.WorkItemId -ne [int]$w.WorkItemId -and (ConvertTo-UtcInstant $_.CreatedDate) -lt $created } | Sort-Object { ConvertTo-UtcInstant $_.CreatedDate })
+    $candidates.Add([pscustomobject]@{ Row = $w; Originals = $earlier })
+  }
+  $items = New-Object System.Collections.Generic.List[object]
+  if ($candidates.Count -gt 0) {
+    $relations = Get-WorkItemRelations -Ids @($candidates | ForEach-Object { [int]$_.Row.WorkItemId })
+    $relatedIds = @{}
+    foreach ($c in $candidates) {
+      foreach ($rel in @($relations[[int]$c.Row.WorkItemId] | Where-Object { $_.rel -eq 'System.LinkTypes.Related' })) {
+        $relatedIds[[int](([string]$rel.url) -replace '^.*/', '')] = $true
+      }
+    }
+    $types = @{}
+    if ($relatedIds.Count -gt 0) { $types = Get-WorkItemFields -Ids @($relatedIds.Keys) -Fields @('System.WorkItemType') }
+    foreach ($c in $candidates) {
+      $related = @($relations[[int]$c.Row.WorkItemId] | Where-Object { $_.rel -eq 'System.LinkTypes.Related' } | ForEach-Object { [int](([string]$_.url) -replace '^.*/', '') })
+      $originalIds = @($c.Originals | ForEach-Object { [int]$_.WorkItemId })
+      $ok = $false
+      foreach ($rid in $related) {
+        if ($originalIds -contains $rid) { $ok = $true; break }
+        if ($originalIds.Count -eq 0 -and $types.ContainsKey($rid) -and $script:StoryTypes -contains [string]$types[$rid].'System.WorkItemType') { $ok = $true; break }
+      }
+      if (-not $ok) {
+        $problem = if ($originalIds.Count -gt 0) {
+          "Looks split from $($c.Originals[0].WorkItemType) $($originalIds[0]) (same title stem) but has no Related link to it"
+        } else { "Title marks it as a split but it has no Related link to a Story" }
+        $items.Add((New-WorkItemRow $Project $c.Row $problem))
+      }
+    }
+  }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every Story created in the last $days days that looks like a split links to its original ($($candidates.Count) look like splits)" `
+    -Singular "split Story has no Related link to its original" -Plural "split Stories have no Related link to their original" -Detail "$($candidates.Count) of the Stories created in the last $days days look like splits"
+}
+
+function Rule_WRK950_EverySprintHasASprintGoal {
+  # Every team's current sprint has a goal in the Sprint Goal extension (keesschollaart's
+  # sprint-goal), read through the extension data API: collection $settings, document
+  # "sprintConfig." plus the first 15 characters of the iteration id and of the team id,
+  # whose value.goal holds the text. When the extension is not installed there is nothing to
+  # read and the rule passes with a note. Needs Extensions (Read) and Extension data (Read).
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $installed = Invoke-AdoGet -Uri ($script:ExtMgmtBase + "_apis/extensionmanagement/installedextensions?api-version=$($script:ApiVersion)-preview.1") -AllPages
+  $ext = @($installed | Where-Object { [string]$_.publisherId -ieq 'keesschollaart' -and [string]$_.extensionId -like 'sprint-goal*' -and [string]$_.installState.flags -notmatch 'disabled' }) | Select-Object -First 1
+  if (-not $ext) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "Sprint Goal extension not installed; nothing checked." -Note "Sprint Goal extension not installed"
+    return
+  }
+  $base = $script:ExtMgmtBase + "_apis/ExtensionManagement/InstalledExtensions/$($ext.publisherId)/$($ext.extensionId)/Data/Scopes/Default/Current/Collections/%24settings/Documents/"
+  $items = New-Object System.Collections.Generic.List[object]
+  $checked = 0
+  foreach ($team in (Get-AdoTeams $Project)) {
+    $sprint = (Get-TeamSprintPair $Project $team).Current
+    if (-not $sprint) { continue }
+    $checked++
+    $docId = "sprintConfig." + $sprint.Id.Substring(0, [Math]::Min(15, $sprint.Id.Length)) + ([string]$team.id).Substring(0, [Math]::Min(15, ([string]$team.id).Length))
+    $goal = ""
+    try {
+      $doc = Invoke-AdoGet -Uri ($base + [uri]::EscapeDataString($docId) + "?api-version=$($script:ApiVersion)-preview.1")
+      if ($doc -and $doc.value) { $goal = [string]$doc.value.goal }
+    } catch {
+      if ($_.Exception.Message -notmatch 'HTTP 404|DocumentDoesNotExist|DocumentCollectionDoesNotExist') { throw }
+    }
+    if ([string]::IsNullOrWhiteSpace($goal)) { $items.Add((New-NamedItem 'Team' ([string]$team.name) "No Sprint Goal for $($sprint.Name)")) }
+  }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every team's current sprint has a Sprint Goal ($(Format-Count $checked 'team') with a current sprint)" `
+    -Singular "team's current sprint has no Sprint Goal" -Plural "teams' current sprints have no Sprint Goal"
+}
+
+function Rule_WRK960_CapacityIsEnteredForTheCurrentAndNextSprint {
+  # Every team with a current sprint has capacity entered (some member with capacity per
+  # day above zero) for that sprint and for its next selected sprint, so the plan is made
+  # against real availability before the sprint starts. REST only: team iterations and
+  # capacities. Teams with no current sprint are skipped.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $items = New-Object System.Collections.Generic.List[object]
+  $checked = 0
+  $skipped = 0
+  foreach ($team in (Get-AdoTeams $Project)) {
+    $pair = Get-TeamSprintPair $Project $team
+    if (-not $pair.Current) { $skipped++; continue }
+    foreach ($entry in @(@('current', $pair.Current), @('next', $pair.Next))) {
+      $label = $entry[0]; $sprint = $entry[1]
+      if (-not $sprint) {
+        if ($label -eq 'next') { $items.Add((New-NamedItem 'Team' ([string]$team.name) "No next sprint selected after $($pair.Current.Name)")) }
+        continue
+      }
+      $checked++
+      $cap = Invoke-AdoGet -Uri ($script:CoreBase + "$($Project.id)/$($team.id)/_apis/work/teamsettings/iterations/$($sprint.Id)/capacities?api-version=$($script:ApiVersion)")
+      $members = if ($cap -and $null -ne $cap.PSObject.Properties['teamMembers']) { @($cap.teamMembers) } elseif ($cap -and $null -ne $cap.PSObject.Properties['value']) { @($cap.value) } else { @() }
+      $total = 0.0
+      foreach ($m in $members) { foreach ($a in @($m.activities)) { if ($a) { $total += [double]$a.capacityPerDay } } }
+      if ($total -le 0) { $items.Add((New-NamedItem 'Team' ([string]$team.name) "No capacity entered for the $label sprint, $($sprint.Name)")) }
+    }
+  }
+  $extra = if ($skipped -gt 0) { "; $(Format-Count $skipped 'team') without a current sprint skipped" } else { "" }
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Capacity is entered for every team's current and next sprint ($(Format-Count $checked 'team sprint' 'team sprints') checked$extra)" `
+    -Singular "team sprint has no capacity entered" -Plural "team sprints have no capacity entered" -Detail ((@($items | Group-Object Title | Sort-Object Name | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ', ') + $extra)
+}
+
+
+# ---- Board flow (WRK970, WRK985)
+
+function Rule_WRK970_BoardColumnsStayWithinTheirWipLimits {
+  # No board column holds more items than its WIP limit: a limit the team sets and then
+  # ignores is decoration. Limits come from each team's boards (REST); the items in each
+  # column from the open items' board locations in Analytics. Columns without a limit are
+  # left out.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $limits = Get-BoardColumnLimits $Project   # assign; @() would nest the array
+  if ($limits.Count -eq 0) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No board column has a WIP limit; nothing checked." -Note "No WIP limits set"
+    return
+  }
+  $types = @('Epic', 'Feature') + (Get-RequirementTypes)
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $types) + (Get-OpenFilter) + " and BoardLocations/any(b:b/ColumnOrder gt 0)") `
+    -Select "WorkItemId" -Expand "BoardLocations(`$select=BoardName,ColumnName,ColumnOrder;`$expand=Team(`$select=TeamName))"
+  $counts = @{}
+  foreach ($w in $rows) {
+    foreach ($b in @($w.BoardLocations)) {
+      if (-not $b -or -not $b.Team) { continue }
+      $k = ("{0}|{1}|{2}" -f $b.Team.TeamName, $b.BoardName, $b.ColumnName).ToLowerInvariant()
+      if ($counts.ContainsKey($k)) { $counts[$k]++ } else { $counts[$k] = 1 }
+    }
+  }
+  $items = @(foreach ($l in $limits) {
+    $k = ("{0}|{1}|{2}" -f $l.Team, $l.Board, $l.Column).ToLowerInvariant()
+    $n = if ($counts.ContainsKey($k)) { [int]$counts[$k] } else { 0 }
+    if ($n -gt $l.Limit) { New-NamedItem 'Board column' "$($l.Team) / $($l.Board) / $($l.Column)" "$n items, WIP limit $($l.Limit)" }
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No board column is over its WIP limit ($($limits.Count) limited columns checked)" `
+    -Singular "board column is over its WIP limit" -Plural "board columns are over their WIP limit" -Detail (($items | ForEach-Object { "$($_.Title): $($_.Problem)" }) -join '; ')
+}
+
+function Rule_WRK985_ItemsDoNotAgeInOneBoardColumn {
+  # No open Epic, Feature or Story (and Bug when they are requirements) has sat in the same
+  # board column longer than ColumnMaxDays (setting, 21) on any team's board; column aging is
+  # how a Kanban board shows blocked work. The first (incoming) column is left out, as are
+  # the columns in ColumnAgingSkip (setting). Reads board locations from the item revisions
+  # in Analytics; only items whose state has not changed within the limit are read.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $max = [int](Get-Setting 'ColumnMaxDays' 21)
+  $skip = @(Get-SettingList 'ColumnAgingSkip' @())
+  $today = (Get-Date).ToUniversalTime().Date
+  $types = @('Epic', 'Feature') + (Get-RequirementTypes)
+  # Entering a column never comes before the last state change, so only items whose state
+  # is older than the limit can be over it.
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ((New-TypeFilter $types) + (Get-OpenFilter) + " and StateChangeDate lt $(Get-UtcCutoff $max) and BoardLocations/any(b:b/ColumnOrder gt 0)") `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath),BoardLocations(`$select=TeamSK,BoardName,ColumnName,ColumnOrder;`$expand=Team(`$select=TeamName))"
+  $watch = @{}
+  foreach ($w in $rows) {
+    $locs = @($w.BoardLocations | Where-Object { $_ -and [int]$_.ColumnOrder -gt 0 -and -not (Test-NameInList $skip @([string]$_.ColumnName)) })
+    if ($locs.Count -gt 0) { $watch[[int]$w.WorkItemId] = [pscustomobject]@{ Row = $w; Locations = $locs } }
+  }
+  $revs = @{}
+  if ($watch.Count -gt 0) {
+    foreach ($r in (Get-WorkItemRevisionRows -Project $Project -Ids @($watch.Keys) -Select 'WorkItemId,Revision,ChangedDate' -Expand "BoardLocations(`$select=TeamSK,BoardName,ColumnName)")) {
+      $k = [int]$r.WorkItemId
+      if (-not $revs.ContainsKey($k)) { $revs[$k] = New-Object System.Collections.Generic.List[object] }
+      $revs[$k].Add($r)
+    }
+  }
+  $items = New-Object System.Collections.Generic.List[object]
+  foreach ($k in $watch.Keys) {
+    $history = @($revs[$k] | Sort-Object { [int]$_.Revision } -Descending)
+    if ($history.Count -eq 0) { continue }
+    $worst = $null
+    foreach ($loc in $watch[$k].Locations) {
+      # Walk back while this team's board shows the item in the same column; the oldest
+      # revision in that run is when it entered the column.
+      $since = $null
+      foreach ($h in $history) {
+        $here = @($h.BoardLocations | Where-Object { $_ -and [string]$_.TeamSK -eq [string]$loc.TeamSK -and [string]$_.BoardName -eq [string]$loc.BoardName }) | Select-Object -First 1
+        if (-not $here -or [string]$here.ColumnName -ne [string]$loc.ColumnName) { break }
+        $since = $h.ChangedDate
+      }
+      if ($null -eq $since) { continue }
+      $age = [int]($today - (ConvertTo-UtcInstant $since).Date).TotalDays
+      if ($age -gt $max -and (-not $worst -or $age -gt $worst.Age)) {
+        $worst = [pscustomobject]@{ Age = $age; Since = $since; Column = [string]$loc.ColumnName; Team = if ($loc.Team) { [string]$loc.Team.TeamName } else { "" } }
+      }
+    }
+    if ($worst) {
+      $items.Add((New-WorkItemRow $Project $watch[$k].Row ("In {0} on the {1} board since {2}, {3} days" -f $worst.Column, $worst.Team, (Format-Day $worst.Since), $worst.Age)))
+    }
+  }
+  $byColumn = (@($items | ForEach-Object { $_.Problem -replace '^In (.*?) on the .*$', '$1' }) | Group-Object | Sort-Object Count -Descending | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ', '
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No open item has sat in one board column for more than $max days ($($watch.Count) past the first column read)" `
+    -Singular "open item has sat in one board column for more than $max days" -Plural "open items have sat in one board column for more than $max days" -Detail $byColumn
+}
+
+
+# ---- Impediments (WRK990, WRK992)
+
+function Rule_WRK990_ImpedimentsDoNotSitOpen {
+  # No Impediment has been open longer than ImpedimentMaxDays (setting, 30), counted from
+  # creation; an impediment the Scrum Master cannot remove in a month is a decision someone
+  # is avoiding. The type-specific form of WRK900. Passes with a note when the process has
+  # no Impediment type.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  if (-not (Test-ImpedimentType $Project $code)) { return }
+  $days = [int](Get-Setting 'ImpedimentMaxDays' 30)
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter ("WorkItemType eq 'Impediment'" + (Get-OpenFilter)) `
+    -Select "WorkItemId,Title,WorkItemType,State,CreatedDate" -Expand "Area(`$select=AreaPath)"
+  $cutoff = ConvertTo-UtcInstant (Get-UtcCutoff $days)
+  $items = @($rows | Where-Object { (ConvertTo-UtcInstant $_.CreatedDate) -lt $cutoff } | ForEach-Object {
+    New-WorkItemRow $Project $_ ("Open since {0}, {1} days" -f (Format-Day $_.CreatedDate), [int]((Get-Date).ToUniversalTime() - (ConvertTo-UtcInstant $_.CreatedDate)).TotalDays)
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No Impediment has been open for more than $days days ($($rows.Count) open)" `
+    -Singular "Impediment has been open for more than $days days" -Plural "Impediments have been open for more than $days days" -Detail "$($rows.Count) open"
+}
+
+function Rule_WRK992_ImpedimentsLinkToWhatTheyBlock {
+  # Every open Impediment links (any link type) to an open Story, Feature or Epic (or Bug)
+  # it blocks, and every Impediment closed in the last CycleWindowDays (setting, 90) has a
+  # Resolution. An impediment with no link cannot be weighed against the work it stops, and
+  # one closed without a resolution teaches nothing. Passes with a note when the process has
+  # no Impediment type.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  if (-not (Test-ImpedimentType $Project $code)) { return }
+  $days = [int](Get-Setting 'CycleWindowDays' 90)
+  $open = Get-AnalyticsWorkItems -Project $Project -Filter ("WorkItemType eq 'Impediment'" + (Get-OpenFilter)) `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $closed = Get-AnalyticsWorkItems -Project $Project -Filter "WorkItemType eq 'Impediment' and StateCategory eq 'Completed' and ClosedDate ge $(Get-UtcCutoff $days)" `
+    -Select "WorkItemId,Title,WorkItemType,State" -Expand "Area(`$select=AreaPath)"
+  $items = New-Object System.Collections.Generic.List[object]
+  if ($open.Count -gt 0) {
+    $relations = Get-WorkItemRelations -Ids @($open | ForEach-Object { [int]$_.WorkItemId })
+    $targets = @{}
+    foreach ($k in $relations.Keys) {
+      foreach ($rel in @($relations[$k] | Where-Object { [string]$_.url -match '/_apis/wit/workItems/\d+$' })) { $targets[[int](([string]$rel.url) -replace '^.*/', '')] = $true }
+    }
+    $fields = @{}
+    if ($targets.Count -gt 0) { $fields = Get-WorkItemFields -Ids @($targets.Keys) -Fields @('System.WorkItemType', 'System.State') }
+    $blockable = @('Epic', 'Feature', 'Bug') + $script:StoryTypes
+    foreach ($w in $open) {
+      $ok = $false
+      foreach ($rel in @($relations[[int]$w.WorkItemId] | Where-Object { [string]$_.url -match '/_apis/wit/workItems/\d+$' })) {
+        $rid = [int](([string]$rel.url) -replace '^.*/', '')
+        if (-not $fields.ContainsKey($rid)) { continue }
+        $f = $fields[$rid]
+        if ($blockable -notcontains [string]$f.'System.WorkItemType') { continue }
+        $cat = Get-ProjectTypeStates $Project ([string]$f.'System.WorkItemType')
+        $state = @($cat | Where-Object { [string]$_.name -eq [string]$f.'System.State' }) | Select-Object -First 1
+        if (-not $state -or @('Completed', 'Removed') -notcontains [string]$state.category) { $ok = $true; break }
+      }
+      if (-not $ok) { $items.Add((New-WorkItemRow $Project $w "Open with no link to an open Story, Feature or Epic")) }
+    }
+  }
+  if ($closed.Count -gt 0) {
+    $text = Get-TextFieldValues $Project $closed @('Microsoft.VSTS.Common.Resolution')
+    foreach ($w in $closed) {
+      if (-not (Test-TypeHasField $text 'Impediment' 'Microsoft.VSTS.Common.Resolution')) { break }
+      if (-not (Test-HasText (Get-FieldText $text $w 'Microsoft.VSTS.Common.Resolution'))) { $items.Add((New-WorkItemRow $Project $w "Closed with no Resolution")) }
+    }
+  }
+  $unlinked = @($items | Where-Object { $_.Problem -like 'Open*' }).Count
+  $noRes = @($items | Where-Object { $_.Problem -like 'Closed*' }).Count
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every open Impediment links to what it blocks and every one closed in the last $days days has a Resolution ($($open.Count) open, $($closed.Count) closed)" `
+    -Singular "Impediment lacks a link or a Resolution" -Plural "Impediments lack a link or a Resolution" `
+    -Detail "$unlinked of $($open.Count) open with no link to open work; $noRes of $($closed.Count) closed in the last $days days with no Resolution"
 }
 
 

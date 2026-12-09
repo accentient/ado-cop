@@ -29,7 +29,7 @@
   ```
   # ado-cop report
 
-  contoso, 2026-09-01 09:05. 31 rules, 1 project.
+  contoso, 2026-12-01 09:05. 118 rules, 1 project.
 
   | Rule   | Description                                   | Status | Notes                                        |
   |:-------|:----------------------------------------------|:------:|:---------------------------------------------|
@@ -265,27 +265,27 @@
   | `PipelineWarnings` | `true` | pipeline runs | `true`: each warning is also raised on the run summary and any finding marks the run amber (succeeded with issues). `false`: findings stay in the report, the run is green, and only a rule that could not run (an error) raises an issue and turns the run red |
   | `ReportDetails` | `false` | output | Add a Details section to the Markdown report below the summary table: for every warning and error, a table of the items behind it with each ID linked to the work item. Up to `MaxLogItems` items per rule. Meant for a report published to a wiki page |
   | `IgnoreStateCategories` | `Completed,Removed` | every WRK rule | State categories that do not count as open |
-  | `SprintMaxDays` | `21` | iteration rules | An iteration spanning this many days or fewer is a sprint; longer ones are PIs or releases. CFG180 and CFG190 compare only sprints |
+  | `SprintMaxDays` | `21` | iteration rules, WRK240, WRK910 | An iteration spanning this many days or fewer is a sprint; longer ones are PIs or releases. CFG180 and CFG190 compare only sprints |
   | `ResolvedMaxDays` | `30` | WRK820 | Days an item may sit in the Resolved category before it counts as parked |
   | `StaleDays` | `90` | WRK900 | Days without a change before an open item counts as stale |
   | `BatchWindowDays`, `BatchSize` | `90`, `5` | WRK800 | Look back this many days; this many items closed in one minute is a batch |
-  | `EstimateField` | `StoryPoints` | WRK370, WRK372, WRK850, WRK860 | The Analytics estimate column: `StoryPoints` on Agile, `Effort` on Scrum |
-  | `BugsAreRequirements` | `true` | WRK360, WRK370, WRK372, WRK600, WRK790, WRK795, WRK796, WRK850, WRK860, WRK945, WRK980 | `true` when the teams manage Bugs on the backlog alongside Stories, so the sprint-item rules include Bugs; `false` when Bugs are managed as Tasks. WRK705 reads the Bug level from the backlog configuration and uses this only when it cannot |
+  | `EstimateField` | `StoryPoints` | WRK370, WRK372, WRK850, WRK860, WRK377, WRK855, WRK857 | The Analytics estimate column: `StoryPoints` on Agile, `Effort` on Scrum |
+  | `BugsAreRequirements` | `true` | WRK360, WRK370, WRK372, WRK600, WRK790, WRK795, WRK796, WRK850, WRK860, WRK945, WRK980, WRK365, WRK525, WRK855, WRK857, WRK895, WRK910, WRK915 | `true` when the teams manage Bugs on the backlog alongside Stories, so the sprint-item rules include Bugs; `false` when Bugs are managed as Tasks. WRK705 reads the Bug level from the backlog configuration and uses this only when it cannot |
   | `SprintMaxEstimate` | `8` | WRK370 | Largest estimate a Story or Bug may carry inside a sprint |
   | `ChallengeEstimate` | none | WRK372 | The estimate that is allowed but suspect, `5` say; every open Story or Bug sized at it is listed for the Product Owner to challenge. Empty skips the check |
   | `EstimateScale` | none | WRK860 | Comma-separated estimates allowed on open Stories and Bugs, `1,2,3,5` say; an empty estimate is also allowed. Empty skips the check |
   | `TaskMaxHours` | `8` | WRK560 | Most Remaining Work an open Task may carry |
-  | `EpicAreas` | the root area | WRK140 | Comma-separated area paths where Epics may live, for a portfolio with its own area; empty means the project's root area only |
+  | `EpicAreas` | the root area | WRK140, WRK760 | Comma-separated area paths where Epics may live, for a portfolio with its own area; empty means the project's root area only |
   | `PlanAheadSprints` | `1` | WRK785 | How many sprints past the current one may hold open items |
-  | `ProductOwners` | none | WRK190, WRK290, WRK395, WRK796, WRK815 | Comma-separated display names or emails; when set, every open Epic and Feature (WRK815, or WRK190 and WRK290 by type) and every open Story (WRK395) must be assigned to one of them. Empty means any owner will do. WRK796 also uses it when `BacklogOrderOwners` is empty |
-  | `CycleWindowDays` | `90` | WRK980 | Look back this many days at completed Stories and Bugs when comparing Cycle Time to sprint length |
+  | `ProductOwners` | none | WRK190, WRK290, WRK395, WRK796, WRK815, WRK630, WRK817 | Comma-separated display names or emails; when set, every open Epic and Feature (WRK815, or WRK190 and WRK290 by type) and every open Story (WRK395) must be assigned to one of them. Empty means any owner will do. WRK796 also uses it when `BacklogOrderOwners` is empty |
+  | `CycleWindowDays` | `90` | WRK377, WRK380, WRK410, WRK525, WRK535, WRK775, WRK787, WRK830, WRK840, WRK855, WRK857, WRK902, WRK930, WRK940, WRK948, WRK980, WRK992 | Look back this many days at recent history: completed Stories and Bugs (Cycle Time against sprint length, closed estimates), revisions (reopened items, estimate and sprint changes), and sprints that ended in the window |
   | `SprintNamePattern` | none | CFG157 | Regular expression every sprint name must match, `^Sprint (\d{3})$` say; a captured number must run without gaps. Empty skips the check |
   | `SprintLengthDays` | none | CFG180 | The agreed sprint length; when set, every sprint must be exactly this long, otherwise the most common length is the norm. Keep it at or below `SprintMaxDays` |
   | `ExpectedTeams` | none | CFG305, CFG307 | Comma-separated team names the project should have. CFG305 flags listed teams that are missing; CFG307 flags teams that exist but are not listed. Empty just lists the teams |
   | `TeamMaxMembers` | `10` | CFG315 | Most members a team may have |
-  | `ReadyState` | `Ready` | WRK168, WRK268, WRK340, WRK352 to WRK357, WRK795 | The state that means refined and ready to pull. Empty switches off the Ready rules |
+  | `ReadyState` | `Ready` | WRK168, WRK268, WRK340, WRK352 to WRK357, WRK795, WRK350, WRK353, WRK385, WRK910 | The state that means refined and ready to pull. Empty switches off the Ready rules |
   | `ValueClausePattern` | `so that` | WRK168, WRK268, WRK340 | Regular expression a refined item's description must match to count as stating its value; empty means `(?i)\bso\s+that\b` |
-  | `PreAssignTasks` | `false` | WRK357 | `true` for teams that assign Tasks in refinement: every open Task under a Ready or upcoming Story must then have an Assigned To |
+  | `PreAssignTasks` | `false` | WRK357, WRK540 | `true` for teams that assign Tasks in refinement: every open Task under a Ready or upcoming Story must then have an Assigned To |
   | `ShellMaxDays` | `5` | WRK345 | Working days an open Story may stay without a description or acceptance criteria |
   | `TaskMaxDays` | `1` | WRK550 | Working days a Task may stay In Progress |
   | `RemainingWorkMaxDays` | `1` | WRK545 | Working days an In Progress Task's Remaining Work may stay unchanged |
@@ -297,8 +297,8 @@
   | `ExpectedStates` | none | CFG225 | An object of work item type to comma-separated states, `{ "Product Backlog Item": "New, Ready, In Progress, Done, Removed" }`. Each listed type must have exactly those states |
   | `RetiredTypes` | none | CFG230 | Comma-separated work item types being retired; types disabled in the process count without being listed |
   | `BugRetiredDate` | none | WRK420 | `yyyy-MM-dd` from which no Bug may be created. Empty skips the check |
-  | `PicklistFields` | none | CFG247 | Comma-separated field reference names that must be picklists without custom values |
-  | `RetiredFields` | none | CFG248 | Comma-separated field reference names that must be read-only wherever they sit on a type |
+  | `PicklistFields` | none | CFG247, WRK885 | Comma-separated field reference names that must be picklists without custom values |
+  | `RetiredFields` | none | CFG248, WRK887 | Comma-separated field reference names that must be read-only wherever they sit on a type |
   | `BacklogOrderOwners`, `BacklogOrderWindowDays` | `ProductOwners`, `30` | WRK796 | Who may change backlog order, and how many days of revisions to read |
   | `UnusedFields`, `UnusedFieldsSince` | none | WRK888 | Comma-separated Analytics field names that should stay empty, or `Name=default` (`Priority=2`) to allow the default; with `UnusedFieldsSince` (`yyyy-MM-dd`) the check covers every item created since then instead of open items |
   | `MaxAgeDays` | `365` | WRK917 | Oldest an open item may be, counted from creation |
@@ -307,6 +307,53 @@
   | `CarryoverMaxPercent` | `10` | WRK945 | Highest share of the current sprint's Stories that may have been in the previous sprint |
   | `SplitWindowDays` | `2` | WRK947 | Last days of a sprint in which a new Story that matches one in the sprint counts as a split |
   | `SerialWindowDays`, `SerialTitlePattern` | `180`, phase and part | WRK949 | How far back to look for numbered Story series, and the regular expression (named groups `stem` and `n`) that recognises them; empty means a number after phase, part, step, stage, round, wave or batch |
+  | `PastPeriodPattern` | `FY24`, `FY 2024`, `FY'24` | WRK170 | Regular expression for a fiscal year in an Epic title, with a named group `year` (two or four digits); empty means `(?i)\bFY\s*'?(?<year>\d{4}\|\d{2})\b`. A pattern without a `year` group counts every match as a past period |
+  | `FiscalYearStartMonth` | `7` | WRK170 | Month the fiscal year starts; the year is named by the calendar year it ends in, so with `7` December 2026 is FY27. `1` makes the fiscal year the calendar year |
+  | `DispositionField`, `DispositionMaxDays` | `Custom.Disposition`, `10` | WRK260 | The Feature field that records the intake decision, and how many days old an open Feature may be without one. A process without the field passes with a note |
+  | `HoldingFeaturePattern` | `Unparented * work` | WRK296, WRK297 | Wildcard (case-insensitive) matching the title of a team's holding Feature, the parent for Stories with no natural Feature |
+  | `HoldingMaxItems`, `HoldingMaxDays` | `10`, `30` | WRK297 | Most open children a holding Feature may have, and most days any of them may sit under it |
+  | `AcHeadingPattern` | a line starting Acceptance Criteria | WRK347 | Regular expression, matched against the Description's text, that marks acceptance criteria written there; empty means `(?im)^\W*acceptance\s+criteria\b` |
+  | `ReadyDepth` | `10` | WRK353 | How many not-started Stories at the top of each team backlog must be in the ReadyState state |
+  | `StoryMaxTasks`, `StoryMaxHours` | `10`, `40` | WRK375 | Most child Tasks, and most Task hours (Original Estimate, else Remaining plus Completed Work), an open Story may have before it counts as an umbrella |
+  | `HoursPerDay` | `6,8` | WRK377 | Comma-separated working-day lengths in hours; an estimate equal to the Task hours divided by any of them counts as derived from hours |
+  | `BusinessTestingField`, `RequesterField`, `BusinessTestingPattern` | none | WRK385 | The Story field that must record the business tester and date before Ready (`Custom.Constraints` say; empty skips the check), the field whose value marks a Story as needing business testing (`Custom.Requestor` say; empty means every Story), and an optional regular expression the commitment must match |
+  | `EscapedField` | `Custom.Escaped` | WRK410 | Reference name of the Bug field that records whether a bug escaped to production. A Bug type without the field passes with a note |
+  | `TaskRefinementTeams` | every team | WRK525 | Comma-separated teams that create Tasks in refinement; their sprint Stories must not gain Tasks on or after the sprint's first day. Empty means every team |
+  | `TaskMoverMaxPercent` | `50` | WRK555 | Highest share of a team's Task state changes in the current sprint that may be made by someone other than the assignee |
+  | `PersonMaxWip` | `2` | WRK565 | Most Tasks one person may have In Progress at once |
+  | `IdentityFields` | none | WRK813 | Comma-separated identity field reference names (`Custom.Requestor, Custom.FunctionalExpert`) or Analytics names that must name current members on open items. Empty skips the check |
+  | `EstimateChangeMaxPercent` | `10` | WRK857 | Highest share of a sprint's Stories whose estimate may change once the sprint has started |
+  | `TestWindowDays` | `30` | WRK610, WRK615, WRK630, WRK670, WRK672 | Look back this many days at closed Stories, manual test results and new test cases. Test runs are read seven days per call |
+  | `TestScopeField` | none | WRK605 | Field reference name (`Custom.Requestor` say) an item must have a value in to need a test per acceptance criterion; empty means every current-sprint Story |
+  | `TestPlanEndDateCounts` | `false` | WRK650, WRK655, WRK660, WRK680 | `false`: an active test plan is any plan in the Active state, since teams rarely move a plan's default one-week end date. `true`: the end date must not have passed either |
+  | `TestRunDays` | `5` | WRK660 | Working days an assigned test point may wait to be run |
+  | `TestCaseAuthors` | `ProductOwners` | WRK630 | Comma-separated names or emails allowed to create Test Cases while authoring is rolled out; empty falls back to `ProductOwners`, and both empty skips the check |
+  | `TestPlanNamePattern`, `TestSuiteNamePattern` | none | WRK680 | Regular expressions active test plan names and their static and query suite names must match. Empty skips that half of the check |
+  | `ArchiveAreas` | none | WRK747 | Comma-separated area paths that hold history only (legacy areas collapsed after a migration); nothing open may sit in them or their sub-areas. Empty skips the check |
+  | `PlanningLeadDays` | `1` | WRK787 | Most days before a sprint starts that an item may already sit in it; Sprint Planning is the day the sprint is filled |
+  | `StoryOrderDepth`, `FeatureOrderDepth` | `10`, `5` | WRK797 | How many Stories at the top of each team backlog to check, and the Feature position their parent Feature must be at or above |
+  | `ValueFields` | `BusinessValue` | WRK870 | Comma-separated Analytics columns every open item of `ValueFieldTypes` must carry, `BusinessValue, TimeCriticality` say |
+  | `ValueFieldTypes` | `Epic, Feature` | WRK870 | Work item types that must carry the `ValueFields` |
+  | `TypeOfWorkField` | `Custom.TypeOfWork` | WRK880 | Reference name of the Type of Work field; types without it are skipped |
+  | `RequiredFields` | none | WRK882 | An object of field reference name to `{ "Types": "Epic, Feature, Product Backlog Item", "FromState": "In Progress" }`: the field must be filled in on open items of those types in that state or any later one in the workflow. A plain string value lists the types and requires the field in every open state, `{ "Custom.Category": "Epic, Feature" }`. Empty skips the check |
+  | `PicklistValues` | none | WRK885 | An object of field reference name to comma-separated agreed values, `{ "Custom.Category": "Operational, Project" }`. Fields in `PicklistFields` not named here are checked against their own picklist |
+  | `RetiredFieldsSince` | none | WRK887 | `yyyy-MM-dd` cutover date; items created since then must have nothing in the `RetiredFields`. Empty skips the check |
+  | `ApprovedTags` | none | WRK890, WRK892 | Comma-separated tags that may be used (case ignored). Empty skips WRK890; WRK892 then allows no tags at all |
+  | `TagCutoverDate` | none | WRK892 | `yyyy-MM-dd` from which new items may carry only `ApprovedTags`. Empty skips the check |
+  | `TagMaxDistinct` | `25` | WRK893 | Most distinct tags the project's items (any state but Removed) may carry |
+  | `DiscussionMinPercent` | none | WRK895 | Lowest share of Stories closed in the last sprint that should have a Discussion comment; empty makes the rule informational |
+  | `BoardCatchupDays` | `2` | WRK902 | The last days of a sprint in which a burst of state changes counts as catching the board up |
+  | `BoardCatchupMaxPercent` | `40` | WRK902 | Highest share of a team's state changes in a sprint that may land in its last `BoardCatchupDays` |
+  | `PiLengthDays` | the PI iterations, else five sprints | WRK910 | Length of a PI in days; empty means the most common length of dated iterations above the sprints (up to 120 days), else five sprints of the usual length |
+  | `BacklogMaxItems` | `100` | WRK915 | Most open Stories (and Bugs when they are requirements) a team backlog may hold |
+  | `SprintTitlePattern` | `Sprint` and a number | WRK922 | Regular expression for a sprint reference in a title, besides the sprint names in the tree; empty means `(?i)\bsprint\s*#?\s*\d+\b` |
+  | `UnplannedMaxPercent` | `20` | WRK930 | Highest share of a sprint's Stories that may come into it after its first day |
+  | `SprintRemovedMaxPercent` | `10` | WRK940 | Highest share of a sprint's Stories that may be taken out of it after its first day |
+  | `SprintMaxItems` | `20` | WRK935 | Most Stories (and Bugs when they are requirements) a team's current sprint may hold |
+  | `SplitTitlePattern` | part 2 and up, continued | WRK948 | Regular expression that marks a Story title as a split; empty means part or pt 2 and up, a closing (2), continued, split, remainder, carry over |
+  | `ColumnMaxDays` | `21` | WRK985 | Days an open item may stay in one board column past the first |
+  | `ColumnAgingSkip` | none | WRK985 | Comma-separated board column names left out of column aging, `Ready` say, for a queue column where waiting is the point |
+  | `ImpedimentMaxDays` | `30` | WRK990 | Days an Impediment may stay open, counted from creation |
 
   Every active rule runs once per project, in the order the keys appear. `rules.md` is the
   human-readable catalogue: every rule number, what it checks, why it matters, and which
