@@ -428,6 +428,7 @@ $script:RuleTitleText = [ordered]@{
   'CFG026' = 'Paid access levels should be in use'
   'CFG027' = 'Basic + Test Plans access should be limited to the listed authors'
   'CFG029' = 'Test accounts should hold no paid access'
+  'CFG055' = 'Retired projects should stay quiet'
   'CFG060' = 'Installed extensions should match the agreed list'
   'CFG100' = 'Project should have the expected services enabled'
   'CFG110' = 'Project should not have unexpected services enabled'
@@ -2854,7 +2855,7 @@ function Get-TitleStem([string]$Title) {
 }
 
 
-# ---- Organization: users and licences (CFG02x), extensions (CFG060)
+# ---- Organization: users and licences (CFG02x), retired projects (CFG055), extensions (CFG060)
 
 function Rule_CFG026_PaidAccessLevelsShouldBeInUse {
   # Every account the organization pays for (Basic or Basic + Test Plans bought through the
@@ -2916,6 +2917,49 @@ function Rule_CFG029_TestAccountsShouldHoldNoPaidAccess {
     ForEach-Object { New-NamedItem 'User' ("{0} ({1})" -f $_.user.displayName, $_.user.mailAddress) "Test account with $($_.accessLevel.licenseDisplayName)" })
   Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No listed test account holds paid access ($($found.Count) of $($listed.Count) present)" `
     -Singular "test account holds paid access" -Plural "test accounts hold paid access"
+}
+
+function Rule_CFG055_RetiredProjectsShouldStayQuiet {
+  # No work item in a project listed in RetiredProjects (setting, an object of project name to
+  # cutover date, yyyy-MM-dd) was created or changed on or after that date, so nobody keeps
+  # working in the old project once the work has moved. The day starts at local midnight. Any
+  # edit counts, including one that closes an item or adds a link to it.
+  param($Project)
+  $code = Get-RuleCode $MyInvocation.MyCommand.Name
+  $retired = Get-Setting 'RetiredProjects'
+  if ($retired -is [string]) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusError -Description "RetiredProjects must be an object of project name to cutover date." -Note "RetiredProjects is not an object"
+    return
+  }
+  $entry = if ($null -ne $retired) { @($retired.PSObject.Properties | Where-Object { $_.Name -ieq [string]$Project.name })[0] }
+  # PowerShell 7 may hand a JSON date over as a datetime rather than text.
+  $date = if ($entry) { if ($entry.Value -is [datetime]) { $entry.Value.ToString('yyyy-MM-dd') } else { ([string]$entry.Value).Trim() } } else { '' }
+  if (-not $date) {
+    $why = if ($entry) { "No cutover date set for $($Project.name)" } else { "$($Project.name) is not listed in RetiredProjects" }
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "$why; nothing checked." -Note "$why; nothing checked"
+    return
+  }
+  $day = [datetime]::MinValue
+  if (-not [datetime]::TryParseExact($date, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$day)) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusError -Description "The RetiredProjects date for $($Project.name) is '$date'; it must be yyyy-MM-dd." -Note "RetiredProjects date '$date' is not yyyy-MM-dd"
+    return
+  }
+  if ($day -gt (Get-Date)) {
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "$($Project.name) is not retired until $date; nothing checked." -Note "Not retired until $date"
+    return
+  }
+  $cutoff = $day.ToUniversalTime()
+  $rows = Get-AnalyticsWorkItems -Project $Project -Filter "ChangedDate ge $($cutoff.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture))" `
+    -Select "WorkItemId,Title,WorkItemType,State,CreatedDate,ChangedDate" -Expand "Area(`$select=AreaPath)"
+  $created = 0
+  $items = @(foreach ($w in $rows) {
+    if ([DateTimeOffset]$w.CreatedDate -ge [DateTimeOffset]$cutoff) { $created++; $what = "Created $(Format-Day $w.CreatedDate)" }
+    else { $what = "Last changed $(Format-Day $w.ChangedDate)" }
+    New-WorkItemRow $Project $w "$what, after the project was retired on $date"
+  })
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "No work item created or changed since $date" `
+    -Singular "work item created or changed since the project was retired on $date" -Plural "work items created or changed since the project was retired on $date" `
+    -Detail "$created created, $($items.Count - $created) changed"
 }
 
 function Rule_CFG060_InstalledExtensionsShouldMatchTheAgreedList {

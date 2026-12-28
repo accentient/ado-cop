@@ -299,6 +299,7 @@
   | `TestPlansUsers` | none | CFG027 | Comma-separated names or emails allowed to hold Basic + Test Plans. Empty just lists the holders |
   | `TestAccounts` | none | CFG029 | Comma-separated names or emails of test and demo accounts, which may hold Stakeholder access at most |
   | `ExpectedExtensions` | none | CFG060 | Comma-separated extension names (`Split!`) or `publisher.extension` ids the organization should have installed, and no others. Empty just lists what is installed |
+  | `RetiredProjects` | none | CFG055 | An object of project name to cutover date, `{ "Old Project": "2026-12-31" }`. No work item in that project may be created or changed from that day on. A project not listed, or with an empty or future date, is not checked |
   | `ExpectedStates` | none | CFG225 | An object of work item type to comma-separated states, `{ "Product Backlog Item": "New, Ready, In Progress, Done, Removed" }`. Each listed type must have exactly those states |
   | `RetiredTypes` | none | CFG230 | Comma-separated work item types being retired; types disabled in the process count without being listed |
   | `BugRetiredDate` | none | WRK420 | `yyyy-MM-dd` from which no Bug may be created. Empty skips the check |

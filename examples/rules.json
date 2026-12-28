@@ -47,6 +47,7 @@
   "TestPlansUsers": "Pat Owner, sam.owner@contoso.com",
   "TestAccounts": "demo.user@contoso.com",
   "ExpectedExtensions": "Child Tasks Template, Split!",
+  "RetiredProjects": {},
   "ExpectedStates": {
     "Product Backlog Item": "New, Ready, In Progress, Done, Removed",
     "Task": "To Do, In Progress, Done, Removed"
@@ -127,6 +128,7 @@
   "CFG026_PaidAccessLevelsShouldBeInUse": true,
   "CFG027_BasicTestPlansAccessShouldBeLimitedToTheListedAuthors": true,
   "CFG029_TestAccountsShouldHoldNoPaidAccess": true,
+  "CFG055_RetiredProjectsShouldStayQuiet": false,
   "CFG060_InstalledExtensionsShouldMatchTheAgreedList": true,
   "CFG100_ProjectShouldHaveTheExpectedServicesEnabled": false,
   "CFG110_ProjectShouldNotHaveUnexpectedServicesEnabled": false,
