@@ -20,7 +20,7 @@ function Main {
   $script:AdoOrgUrl         = Coalesce $AdoOrgUrl      "https://dev.azure.com/<organization>/"
   $script:AdoCredentialName = $PatEntryName   # empty means the PatEntryName setting in the rules file, then ado-cop-PAT
   $script:RulesFile         = Coalesce $RulesFile      (Join-Path $PSScriptRoot "rules.json")
-  $script:ReportPath        = Join-Path $PSScriptRoot "ado-cop.md"   # overwritten each run
+  $script:ReportPath        = Join-Path (Join-Path $PSScriptRoot "reports") "ado-cop $(Get-Date -Format yyyy-MM-dd).md"   # one per day; a rerun the same day overwrites it
   $script:AdoToken          = $AdoToken   # pipeline only; empty means use Credential Manager
 
   # Test-AdoConnection     # uncomment to confirm the PAT works and list visible projects
@@ -746,7 +746,7 @@ function Invoke-AdoCop {
   # Write outputs
   if (-not $OutputPath) {
     $OutputPath = $script:ReportPath
-    if ([string]::IsNullOrWhiteSpace($OutputPath)) { $OutputPath = Join-Path $PSScriptRoot "ado-cop.md" }
+    if ([string]::IsNullOrWhiteSpace($OutputPath)) { $OutputPath = Join-Path (Join-Path $PSScriptRoot "reports") "ado-cop.md" }
   }
   $outFolder = Split-Path -Parent $OutputPath
   if ($outFolder -and -not (Test-Path $outFolder)) { New-Item -ItemType Directory -Path $outFolder | Out-Null }
@@ -1310,10 +1310,23 @@ function Rule_CFG155_IterationsShouldFollowSAFePiNaming {
     -Singular "iteration breaks the SAFe naming pattern" -Plural "iterations break the SAFe naming pattern"
 }
 
+function Test-LegacySprint($Project, [string]$Path) {
+  # True when an iteration (path without the project name, as Get-TreeNodes gives it) is one
+  # of the LegacySprints folders (setting, comma-separated, "Hub\Legacy" say) or sits under one.
+  $root = "$($Project.name)\"
+  foreach ($folder in @(Get-SettingList 'LegacySprints')) {
+    $f = $folder.Trim('\')
+    if ($f.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) { $f = $f.Substring($root.Length) }
+    if ($f -and ($Path -ieq $f -or $Path.StartsWith("$f\", [System.StringComparison]::OrdinalIgnoreCase))) { return $true }
+  }
+  return $false
+}
+
 function Rule_CFG157_SprintNamesShouldFollowTheAgreedPattern {
   # Every sprint name matches the SprintNamePattern setting, a regular expression such as
   # ^Sprint (\d{3})$; the flat-list alternative to CFG155. When the pattern captures a
-  # number, the numbers must run without gaps.
+  # number, the numbers must run without gaps. Sprints in a LegacySprints folder (setting)
+  # are left out of both checks.
   param($Project)
   $code = Get-RuleCode $MyInvocation.MyCommand.Name
   $pattern = [string](Get-Setting 'SprintNamePattern' '')
@@ -1321,9 +1334,12 @@ function Rule_CFG157_SprintNamesShouldFollowTheAgreedPattern {
     Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No SprintNamePattern setting in the rules file; nothing to check." -Note "No SprintNamePattern setting"
     return
   }
-  $sprints = @(Get-DatedSprints $Project)
+  $all = @(Get-DatedSprints $Project)
+  $sprints = @($all | Where-Object { -not (Test-LegacySprint $Project $_.Row.Path) })
+  $ignored = $all.Count - $sprints.Count
+  $legacyNote = if ($ignored -gt 0) { ", $ignored legacy ignored" } else { "" }
   if ($sprints.Count -eq 0) {
-    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No dated sprints to check." -Note "No dated sprints to check"
+    Add-Result -Project $Project -Rule $code -Status $script:StatusPass -Description "No dated sprints to check$legacyNote." -Note "No dated sprints to check$legacyNote"
     return
   }
   $items = New-Object System.Collections.Generic.List[object]
@@ -1340,7 +1356,7 @@ function Rule_CFG157_SprintNamesShouldFollowTheAgreedPattern {
     foreach ($g in $gaps) { $items.Add((New-NamedItem 'Iteration' "$g" "No sprint numbered $g between $($sorted[0]) and $($sorted[-1])")) }
   }
   $detail = if ($gaps.Count -gt 0) { "numbers skip $($gaps -join ', ')" } else { "" }
-  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every sprint name matches the pattern ($($sprints.Count) checked)" `
+  Add-CountResult -Project $Project -RuleCode $code -Items $items -PassNote "Every sprint name matches the pattern ($($sprints.Count) checked$legacyNote)" `
     -Singular "sprint name or number breaks the pattern" -Plural "sprint names or numbers break the pattern" -Detail $detail
 }
 

@@ -26,6 +26,7 @@
   "ExpectedTeams": "",
   "TeamMaxMembers": 10,
   "SprintNamePattern": "",
+  "LegacySprints": "",
   "SprintLengthDays": "",
   "SprintMaxEstimate": 8,
   "PlanAheadSprints": 1,

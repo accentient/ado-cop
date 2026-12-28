@@ -71,7 +71,8 @@
   .\ado-cop.ps1 -AdoOrgUrl https://dev.azure.com/<organization>/ -AdoToken <pat> -Projects <project>
   ```
 
-  The report lands next to the script as `ado-cop.md`. Pass `-OutputPath` to put it
+  The report lands in a `reports` folder next to the script, which the script creates and
+  `.gitignore` excludes, as `ado-cop <yyyy-MM-dd>.md`. Pass `-OutputPath` to put it
   somewhere else. Switch on `WriteLog` or `WriteJson` in the rules file to get the item
   log and the JSON beside it.
 
@@ -95,7 +96,7 @@
   | `-PatEntryName` | Windows Credential Manager entry holding the PAT. Use this locally instead of `-AdoToken`. Overrides the `PatEntryName` setting in the rules file |
   | `-Projects` | One or more project names to inspect. Every active rule runs once per project |
   | `-RulesFile` | Path to the rules file. Defaults to `rules.json` next to the script |
-  | `-OutputPath` | Where to write the report. The `.log` and `.json` go next to it |
+  | `-OutputPath` | Where to write the report. Defaults to `reports\ado-cop <yyyy-MM-dd>.md` next to the script. The `.log` and `.json` go next to it |
 
   Run `Test-AdoConnection` (uncomment the call at the top of the script) to confirm the
   token works and see which projects it can reach before running the rules.
@@ -283,6 +284,7 @@
   | `ProductOwners` | none | WRK190, WRK290, WRK395, WRK796, WRK815, WRK630, WRK817 | Comma-separated display names or emails; when set, every open Epic and Feature (WRK815, or WRK190 and WRK290 by type) and every open Story (WRK395) must be assigned to one of them. Empty means any owner will do. WRK796 also uses it when `BacklogOrderOwners` is empty |
   | `CycleWindowDays` | `90` | WRK377, WRK380, WRK410, WRK525, WRK535, WRK775, WRK787, WRK830, WRK840, WRK855, WRK857, WRK902, WRK930, WRK940, WRK948, WRK980, WRK992 | Look back this many days at recent history: completed Stories and Bugs (Cycle Time against sprint length, closed estimates), revisions (reopened items, estimate and sprint changes), and sprints that ended in the window |
   | `SprintNamePattern` | none | CFG157 | Regular expression every sprint name must match, `^Sprint (\d{3})$` say; a captured number must run without gaps. Empty skips the check |
+  | `LegacySprints` | none | CFG157 | Comma-separated iteration paths, `Hub\Legacy` say, whose sprints CFG157 ignores, for old sprints that predate the naming pattern |
   | `SprintLengthDays` | none | CFG180 | The agreed sprint length; when set, every sprint must be exactly this long, otherwise the most common length is the norm. Keep it at or below `SprintMaxDays` |
   | `ExpectedTeams` | none | CFG305, CFG307 | Comma-separated team names the project should have. CFG305 flags listed teams that are missing; CFG307 flags teams that exist but are not listed. Empty just lists the teams |
   | `TeamMaxMembers` | `10` | CFG315 | Most members a team may have |

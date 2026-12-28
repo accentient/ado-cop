@@ -8,7 +8,9 @@
 clients/
 
 # Run outputs. The report, its log and its JSON name real work items by ID and title.
-# This covers the default names next to the script and any dated report anywhere.
+# This covers the default reports folder, the older default names next to the script and
+# any dated report anywhere.
+/reports/
 ado-cop.md
 ado-cop.log
 ado-cop.json

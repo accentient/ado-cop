@@ -26,6 +26,7 @@
   "ExpectedTeams": "Cards, Lending, Payments, Portfolio",
   "TeamMaxMembers": 10,
   "SprintNamePattern": "^\\d{2}\\.\\d+\\.(\\d+)$",
+  "LegacySprints": "",
   "SprintLengthDays": 14,
   "SprintMaxEstimate": 8,
   "PlanAheadSprints": 1,
